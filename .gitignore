@@ -1,0 +1,9 @@
+node_modules/
+dist/
+web-dist/
+src-tauri/binaries/
+src-tauri/target/
+src-tauri/gen/
+.DS_Store
+src-tauri/updater.release.json
+updater-stage/

@@ -1,0 +1,111 @@
+name: Build desktop installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  installers:
+    if: github.ref_type != 'tag' || vars.WORKDOVE_CI_RELEASE == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            bundle: dmg
+            signed_bundles: app,dmg
+            target: aarch64-apple-darwin
+            extension: dmg
+          - os: macos-latest
+            bundle: dmg
+            signed_bundles: app,dmg
+            target: x86_64-apple-darwin
+            extension: dmg
+          - os: windows-latest
+            bundle: nsis
+            signed_bundles: nsis
+            target: x86_64-pc-windows-msvc
+            extension: exe
+          - os: windows-latest
+            bundle: nsis
+            signed_bundles: nsis
+            target: aarch64-pc-windows-msvc
+            extension: exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - run: rustup target add ${{ matrix.target }}
+      - run: npm ci
+      - run: npm test
+      - if: github.ref_type != 'tag'
+        run: npm run tauri -- build --bundles ${{ matrix.bundle }} --target ${{ matrix.target }}
+      - if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorkDove-${{ matrix.target }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error
+
+      - name: Build signed update packages
+        if: github.ref_type == 'tag'
+        env:
+          WORKDOVE_UPDATE_PUBKEY: ${{ vars.WORKDOVE_UPDATE_PUBKEY }}
+          WORKDOVE_UPDATE_URL: ${{ vars.WORKDOVE_UPDATE_URL }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node Scripts/updater-release.cjs config src-tauri/updater.release.json
+          npm run tauri -- build --bundles ${{ matrix.signed_bundles }} --target ${{ matrix.target }} --config src-tauri/updater.release.json
+      - if: github.ref_type == 'tag'
+        run: node Scripts/updater-release.cjs stage ${{ matrix.target }} updater-stage
+      - if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorkDove-release-${{ matrix.target }}
+          path: updater-stage/
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag' && vars.WORKDOVE_CI_RELEASE == 'true'
+    needs: installers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: WorkDove-release-*
+          path: updater-artifacts
+      - run: node Scripts/updater-release.cjs collect updater-artifacts updater-release
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$RELEASE_TAG" updater-release/* --draft --verify-tag --generate-notes
+          gh release edit "$RELEASE_TAG" --draft=false --latest
+
+  chrome-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkDove-ChromeExtension
+          path: ChromeExtension/
+          if-no-files-found: error

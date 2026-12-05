@@ -1,0 +1,58 @@
+.workspace {
+  --workspace-halo: #e8f0fe;
+  --workspace-base: #f3f6fb;
+  --workspace-rail: #fdfefe;
+  --vault-space-base: #f5f8fd;
+}
+[data-appearance="mist"] { --workspace-halo: #dceaf7; --workspace-base: #ecf3f9; --workspace-rail: #f4f9fc; --vault-space-base: #eef6fc; }
+[data-appearance="forest"] { --workspace-halo: #d9efe4; --workspace-base: #ebf5ef; --workspace-rail: #f5faf7; --vault-space-base: #eef7f1; }
+[data-appearance="violet"] { --workspace-halo: #e9e0f6; --workspace-base: #f3eff9; --workspace-rail: #faf8fc; --vault-space-base: #f5f1fa; }
+[data-appearance="sand"] { --workspace-halo: #f7e7d1; --workspace-base: #faf3e9; --workspace-rail: #fffcf7; --vault-space-base: #fbf4eb; }
+
+.rail nav { flex: 1; grid-template-rows: repeat(3, auto) 1fr; align-items: start; }
+.rail-settings { align-self: end; }
+
+.settings-page { max-width: 1050px; margin-inline: auto; }
+.settings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 20px; }
+.settings-heading h1 { margin: 0; font-size: 31px; letter-spacing: -.75px; }
+.settings-tabs { display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 4px; background: #ffffffdf; border: 1px solid var(--line); border-radius: 10px; }
+.settings-tabs button { background: transparent; border: 0; border-radius: 6px; padding: 7px 11px; color: var(--muted); font-weight: 650; }
+.settings-tabs button:hover { background: #f0f4fa; }
+.settings-tabs button[aria-pressed="true"] { background: #e8f0fd; color: var(--blue); }
+.settings-card { padding: 18px 19px; margin-top: 12px; }
+.settings-card > header { display: flex; gap: 9px; align-items: center; padding-block: 1px 9px; color: var(--blue); }
+.settings-card > header h2 { color: var(--ink); font-size: 16px; }
+.settings-row { display: flex; gap: 16px; align-items: center; justify-content: space-between; padding-block: 12px; border-bottom: 1px solid var(--line); }
+.settings-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.settings-row strong, .settings-row small { display: block; }
+.settings-row small { margin-top: 3px; color: var(--muted); line-height: 1.5; }
+.settings-row button, .settings-row select, .settings-row .switch { flex-shrink: 0; }
+.settings-row select { color: var(--ink); font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); }
+.settings-row select:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.settings-backgrounds { display: grid; grid-template-columns: repeat(auto-fit, minmax(75px, 1fr)); gap: 7px; }
+.settings-swatch {
+  display: grid; gap: 5px; text-align: left; padding: 5px; border-radius: 8px; border: 1px solid var(--line);
+  color: var(--muted); background: var(--white); font-size: 12px;
+}
+.settings-swatch span { display: block; height: 33px; border-radius: 4px; background: linear-gradient(135deg, var(--workspace-halo), var(--workspace-base)); }
+.settings-swatch[aria-pressed="true"] { border-color: var(--blue); color: var(--blue); }
+.settings-actions { margin-top: 11px; }
+.connection-steps { margin: 11px 0 0; padding-inline-start: 22px; color: var(--muted); line-height: 1.8; }
+.connection-steps code { background: #edf3fb; color: var(--ink); border-radius: 4px; padding: 1px 3px; }
+.settings-path { margin: 2px 0 4px; overflow-wrap: anywhere; color: var(--muted); font: 12px ui-monospace, monospace; }
+.settings-app { display: flex; gap: 12px; align-items: center; padding: 6px 0; }
+.settings-app img { width: 48px; }
+.settings-app p { margin-top: 4px; color: var(--muted); }
+.settings-dialog { width: min(420px, calc(100vw - 32px)); }
+.settings-dialog label { margin-block: 14px; }
+@media (max-width: 670px) {
+  .settings-row { gap: 8px; }
+  .settings-tabs button { padding-inline: 8px; }
+}
+.settings-update-error { margin: 8px 0 0; }
+.settings-update-notes { margin-top: 8px; color: var(--muted); }
+.settings-update-notes summary { width: fit-content; cursor: pointer; }
+.settings-update-notes p { max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+.settings-dialog > .muted { margin: 8px 0 14px; }
+.settings-update-progress { margin: 10px 0; display: grid; gap: 6px; }
+.settings-update-progress progress { width: 100%; accent-color: var(--blue); }

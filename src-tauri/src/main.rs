@@ -1,0 +1,507 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod bridge;
+mod pin_window;
+mod pins;
+mod preferences;
+mod updates;
+mod vault;
+mod vault_management;
+mod vault_transfer;
+
+use pins::Pin;
+use preferences::Settings;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::Mutex,
+    thread,
+    time::{Duration, SystemTime},
+};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::TrayIconBuilder,
+    AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
+};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
+use uuid::Uuid;
+use vault::{Result, Session};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct Inner {
+    settings: Settings,
+    session: Option<Session>,
+    busy: bool,
+    generation: u64,
+    expires: Option<SystemTime>,
+    cards: Vec<Uuid>,
+    recent_pins: Vec<Pin>,
+    previous_clip: String,
+    hotkey_available: bool,
+    bridge_available: bool,
+    pin_placed: bool,
+    verified_spaces: std::collections::HashSet<Uuid>,
+    verified_admin: bool,
+    pending_import: Option<vault_transfer::PendingImport>,
+}
+
+impl Inner {
+    fn touch(&mut self) {
+        self.expires =
+            Some(SystemTime::now() + Duration::from_secs(self.settings.lock_minutes * 60));
+    }
+
+    fn lock(&mut self) {
+        self.generation += 1;
+        self.session = None;
+        self.verified_spaces.clear();
+        self.verified_admin = false;
+        self.pending_import = None;
+        self.expires = None;
+    }
+}
+
+struct Desktop {
+    data: PathBuf,
+    state: Mutex<Inner>,
+}
+
+impl Desktop {
+    fn file(&self) -> PathBuf {
+        self.data.join("vault.json")
+    }
+    fn view(&self, inner: &Inner) -> Value {
+        let (spaces, entries, trash) = vault_management::view(inner);
+        json!({
+            "exists": self.file().exists(), "unlocked": inner.session.is_some(), "settings": inner.settings,
+            "hotkeyAvailable": inner.hotkey_available, "bridgeAvailable": inner.bridge_available, "entries": entries,
+            "spaces": spaces, "trash": trash, "trashVerified": inner.verified_admin,
+            "appVersion": env!("CARGO_PKG_VERSION"), "dataDirectory": self.data,
+            "backupFolder": inner.settings.backup_folder(&self.data)
+        })
+    }
+
+    fn settings(&self, inner: &mut Inner, updated: Settings) -> Result<()> {
+        let bytes = serde_json::to_vec(&updated).map_err(|error| error.to_string())?;
+        vault::write_atomic(&self.data.join("settings.json"), &bytes, false)?;
+        inner.settings = updated;
+        Ok(())
+    }
+}
+
+fn from(window: &WebviewWindow, label: &str) -> Result<()> {
+    if window.label() == label {
+        Ok(())
+    } else {
+        Err("此操作不可用。".into())
+    }
+}
+
+fn show_pins(app: &AppHandle) -> Result<()> {
+    let window = app.get_webview_window("pins").ok_or("无法显示置顶便笺。")?;
+    let desktop = app.state::<Desktop>();
+    let place = {
+        let mut inner = desktop.state.lock().unwrap();
+        let place = !inner.pin_placed;
+        inner.pin_placed = true;
+        place
+    };
+    if place {
+        if let Ok(Some(monitor)) = app
+            .cursor_position()
+            .and_then(|p| app.monitor_from_point(p.x, p.y))
+        {
+            let area = monitor.work_area();
+            let scale = monitor.scale_factor();
+            let x = area.position.x + area.size.width as i32 - (401.0 * scale) as i32;
+            let y = area.position.y + (35.0 * scale) as i32;
+            let _ = window.set_position(tauri::PhysicalPosition::new(x.max(area.position.x), y));
+        }
+    }
+    pin_window::show(&window)
+}
+
+fn pin(app: &AppHandle, text: String) -> Result<()> {
+    if text.trim().is_empty() {
+        return Err("剪贴板里没有可置顶的文本。".into());
+    }
+    if text.chars().count() > 50_000 {
+        return Err("一次可置顶最多 50,000 个字符。".into());
+    }
+    let desktop = app.state::<Desktop>();
+    {
+        let mut inner = desktop.state.lock().unwrap();
+        inner.previous_clip = text.clone();
+        pins::remember(&mut inner, text);
+        pins::emit_board(app, &inner);
+    }
+    let _ = app.emit_to("pins", "show-active-pins", ());
+    show_pins(app)
+}
+
+fn lock(app: &AppHandle) {
+    let desktop = app.state::<Desktop>();
+    let mut inner = desktop.state.lock().unwrap();
+    inner.lock();
+    if let Some(window) = app.get_webview_window("pins") {
+        let _ = pin_window::keyboard(&window, false);
+    }
+    pins::emit_board(app, &inner);
+    let _ = app.emit_to("main", "vault-changed", desktop.view(&inner));
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+#[tauri::command]
+fn state(window: WebviewWindow, desktop: State<Desktop>) -> Result<Value> {
+    from(&window, "main")?;
+    Ok(desktop.view(&desktop.state.lock().unwrap()))
+}
+
+#[tauri::command]
+fn pin_clipboard(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    from(&window, "main")?;
+    pin(&app, pins::read())
+}
+
+#[tauri::command]
+fn open_pins(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    from(&window, "main")?;
+    show_pins(&app)
+}
+
+#[tauri::command]
+fn open_pin_vault(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    from(&window, "pins")?;
+    pin_window::hide(&window)?;
+    show_main(&app);
+    app.emit_to("main", "open-pin-vault", ())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn hide_pins(window: WebviewWindow) -> Result<()> {
+    from(&window, "pins")?;
+    pin_window::hide(&window)
+}
+
+#[tauri::command]
+fn drag_pins(window: WebviewWindow) -> Result<()> {
+    from(&window, "pins")?;
+    pin_window::drag(&window)
+}
+
+#[tauri::command]
+fn edit_pin_title(window: WebviewWindow, editing: bool) -> Result<()> {
+    from(&window, "pins")?;
+    pin_window::keyboard(&window, editing)
+}
+
+#[tauri::command]
+fn auto_pin(window: WebviewWindow, desktop: State<Desktop>, enabled: bool) -> Result<Value> {
+    from(&window, "main")?;
+    let mut inner = desktop.state.lock().unwrap();
+    let mut settings = inner.settings.clone();
+    settings.auto_pin = enabled;
+    if enabled {
+        inner.previous_clip = pins::read();
+    }
+    desktop.settings(&mut inner, settings)?;
+    Ok(desktop.view(&inner))
+}
+
+#[tauri::command]
+fn browser(window: WebviewWindow, desktop: State<Desktop>, enabled: bool) -> Result<Value> {
+    from(&window, "main")?;
+    let mut inner = desktop.state.lock().unwrap();
+    if enabled {
+        if !inner.bridge_available {
+            return Err("本机连接未启动，请重启后重试。".into());
+        }
+        bridge::register(&desktop.data)?;
+    }
+    let mut settings = inner.settings.clone();
+    settings.browser_enabled = enabled;
+    desktop.settings(&mut inner, settings)?;
+    Ok(desktop.view(&inner))
+}
+
+#[tauri::command]
+fn extension_folder(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    from(&window, "main")?;
+    let mut folder = app
+        .path()
+        .resource_dir()
+        .map_err(|error| error.to_string())?
+        .join("ChromeExtension");
+    if cfg!(debug_assertions) && !folder.is_dir() {
+        folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ChromeExtension");
+    }
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn unlock(
+    window: WebviewWindow,
+    app: AppHandle,
+    password: String,
+    confirmation: String,
+) -> Result<Value> {
+    from(&window, "main")?;
+    let desktop = app.state::<Desktop>();
+    let file = desktop.file();
+    let (generation, create) = {
+        let mut inner = desktop.state.lock().unwrap();
+        if inner.session.is_some() {
+            return Ok(desktop.view(&inner));
+        }
+        if inner.busy {
+            return Err("保险库正在处理，请稍后重试。".into());
+        }
+        let create = !file.exists();
+        let confirmation = Zeroizing::new(confirmation);
+        if create && password != *confirmation {
+            return Err("两次输入的主密码不一致。".into());
+        }
+        inner.busy = true;
+        (inner.generation, create)
+    };
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        vault::open(&file, &Zeroizing::new(password), create)
+    })
+    .await
+    .map_err(|error| error.to_string());
+    let mut inner = desktop.state.lock().unwrap();
+    inner.busy = false;
+    let session = result??;
+    if generation == inner.generation {
+        inner.session = Some(session);
+        inner.touch();
+        pins::emit_board(&app, &inner);
+    }
+    Ok(desktop.view(&inner))
+}
+
+#[tauri::command]
+fn lock_vault(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    from(&window, "main")?;
+    lock(&app);
+    Ok(())
+}
+
+fn background(app: AppHandle) {
+    thread::spawn(move || {
+        let mut previous_tick = SystemTime::now();
+        loop {
+            thread::sleep(Duration::from_millis(420));
+            let now = SystemTime::now();
+            let resumed = now
+                .duration_since(previous_tick)
+                .is_ok_and(|delta| delta > Duration::from_secs(5));
+            previous_tick = now;
+            let desktop = app.state::<Desktop>();
+            let (expired, auto) = {
+                let inner = desktop.state.lock().unwrap();
+                (
+                    inner.session.is_some()
+                        && (resumed || inner.expires.is_some_and(|expiry| expiry <= now)),
+                    inner.settings.auto_pin,
+                )
+            };
+            if expired {
+                lock(&app);
+            }
+            if !auto {
+                continue;
+            }
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let desktop = main.state::<Desktop>();
+                let text = pins::read();
+                {
+                    let mut inner = desktop.state.lock().unwrap();
+                    if !inner.settings.auto_pin || inner.previous_clip == text {
+                        return;
+                    }
+                    inner.previous_clip = text.clone();
+                }
+                if !text.is_empty() {
+                    let _ = pin(&main, text);
+                }
+            });
+        }
+    });
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::Updates::default())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = pin(app, pins::read());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            let mut data = dirs::data_dir().ok_or("无法确定资料目录")?.join("WorkDove");
+            if cfg!(debug_assertions) {
+                if let Some(custom) = std::env::var_os("WORKDOVE_TEST_DIR") {
+                    data = custom.into();
+                }
+            }
+            let mut settings: Settings = fs::read(data.join("settings.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                .unwrap_or_default();
+            settings.normalize();
+            if settings.browser_enabled && bridge::register(&data).is_err() {
+                settings.browser_enabled = false;
+            }
+            let initial = if settings.auto_pin {
+                pins::read()
+            } else {
+                String::new()
+            };
+            let hotkey_available = app
+                .global_shortcut()
+                .register(Shortcut::new(
+                    Some(Modifiers::ALT | Modifiers::SHIFT),
+                    Code::KeyV,
+                ))
+                .is_ok();
+            app.manage(Desktop {
+                data: data.clone(),
+                state: Mutex::new(Inner {
+                    settings,
+                    previous_clip: initial,
+                    hotkey_available,
+                    ..Default::default()
+                }),
+            });
+            let handle = app.handle().clone();
+            let result = bridge::start(data.join("bridge.json"), move |request| {
+                let desktop = handle.state::<Desktop>();
+                let mut inner = desktop.state.lock().unwrap();
+                if !inner.settings.browser_enabled {
+                    return json!({"error":"disabled"});
+                }
+                let Some(session) = &inner.session else {
+                    return json!({"error":"locked"});
+                };
+                let response = request.reply(session.records.entries.iter().filter(|entry| {
+                    session
+                        .records
+                        .spaces
+                        .iter()
+                        .any(|space| space.id == entry.space && !space.protected)
+                }));
+                if response.get("value").is_some() {
+                    inner.touch();
+                }
+                response
+            });
+            app.state::<Desktop>()
+                .state
+                .lock()
+                .unwrap()
+                .bridge_available = result.is_ok();
+
+            let open = MenuItem::with_id(app, "open", "打开 WorkDove", true, None::<&str>)?;
+            let pin_item = MenuItem::with_id(app, "pin", "置顶剪贴板", true, None::<&str>)?;
+            let show_notes = MenuItem::with_id(app, "show-pins", "显示便笺", true, None::<&str>)?;
+            let lock_item = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
+            let exit = MenuItem::with_id(app, "quit", "退出 WorkDove", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &pin_item, &show_notes, &lock_item, &exit])?;
+            TrayIconBuilder::new()
+                .icon(if cfg!(target_os = "macos") {
+                    Image::from_bytes(include_bytes!("../icons/tray.png"))?
+                } else {
+                    Image::from_bytes(include_bytes!("../icons/icon.png"))?
+                })
+                .menu(&menu)
+                .tooltip("WorkDove")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => show_main(app),
+                    "pin" => {
+                        let _ = pin(app, pins::read());
+                    }
+                    "show-pins" => {
+                        let _ = show_pins(app);
+                    }
+                    "lock" => lock(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+            background(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                if window.label() == "main" {
+                    lock(window.app_handle());
+                }
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            state,
+            updates::check_app_update,
+            updates::install_app_update,
+            pins::pin_board,
+            pin_clipboard,
+            open_pins,
+            open_pin_vault,
+            hide_pins,
+            drag_pins,
+            edit_pin_title,
+            pins::remove_pin,
+            pins::repin,
+            pins::copy_pin,
+            pins::save_pin_favorite,
+            pins::copy_pin_favorite,
+            pins::remove_pin_favorite,
+            auto_pin,
+            browser,
+            extension_folder,
+            unlock,
+            lock_vault,
+            preferences::set_preference,
+            preferences::choose_backup_directory,
+            preferences::open_settings_folder,
+            preferences::create_backup,
+            preferences::restore_backup,
+            vault_management::vault_manage,
+            vault_management::vault_verify,
+            vault_management::vault_field,
+            vault_transfer::vault_pick_import,
+            vault_transfer::vault_cancel_import,
+            vault_transfer::vault_import,
+            vault_transfer::vault_export,
+            vault_transfer::vault_copy_export_key
+        ])
+        .run(tauri::generate_context!())
+        .expect("无法启动 WorkDove");
+}

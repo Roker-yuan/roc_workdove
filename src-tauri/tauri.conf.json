@@ -1,0 +1,77 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "WorkDove",
+  "version": "0.2.8",
+  "identifier": "com.workdove.desktop",
+  "build": {
+    "beforeDevCommand": "npm run prepare:host && npm run dev",
+    "beforeBuildCommand": "npm run prepare:host && npm run build",
+    "devUrl": "http://localhost:1427",
+    "frontendDist": "../web-dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "WorkDove",
+        "width": 1020,
+        "height": 715,
+        "minWidth": 730,
+        "minHeight": 570,
+        "center": true
+      },
+      {
+        "label": "pins",
+        "title": "WorkDove · 置顶便笺",
+        "width": 374,
+        "height": 445,
+        "minWidth": 300,
+        "minHeight": 200,
+        "decorations": false,
+        "skipTaskbar": true,
+        "alwaysOnTop": true,
+        "focus": false,
+        "focusable": false,
+        "visibleOnAllWorkspaces": true,
+        "visible": false,
+        "acceptFirstMouse": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' asset: data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "dmg",
+      "nsis"
+    ],
+    "externalBin": [
+      "binaries/workdove-host"
+    ],
+    "resources": {
+      "../ChromeExtension/": "ChromeExtension/"
+    },
+    "category": "Productivity",
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM5RDhCRjc5ODQ4NTVEMTAKUldRUVhZV0VlYi9ZT1hJT1E2U004cCtLZW50WlR1Tm01cytsbjZxZms4UlpsTmV3UHNyTnZTcUkK",
+      "endpoints": [
+        "https://github.com/Roker-yuan/roc_workdove/releases/latest/download/latest.json"
+      ],
+      "requireSignedVersion": true
+    }
+  }
+}
