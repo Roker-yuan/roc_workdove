@@ -1,15 +1,17 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Globe, KeyRound, LockKeyhole, PanelLeftClose, PanelLeftOpen, Pin, Settings, ShieldCheck } from 'lucide-react';
+import { Globe, KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Settings } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
 import './style.css';
 import { VaultWorkspace, type VaultData } from './VaultWorkspace';
+import { VaultAccess } from './VaultAccess';
 import './vault.css';
 import { FloatingNotes, PinWorkspace, emptyPinBoard, type PinBoard } from './PinWorkspace';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
+import './themes.css';
 
 type Tab = 'pins' | 'vault' | 'browser' | 'settings';
 type Status = SettingsStatus & VaultData;
@@ -18,8 +20,8 @@ const desktop = '__TAURI_INTERNALS__' in window;
 const windowLabel = desktop ? getCurrentWindow().label : 'main';
 const empty: Status = {
   exists: false, unlocked: false, hotkeyAvailable: true, bridgeAvailable: true,
-  appVersion: '', dataDirectory: '', backupFolder: '',
-  settings: { autoPin: false, browserEnabled: false, appearance: 'default', lockMinutes: 10, clipboardSeconds: 30 }, entries: [], spaces: [], trash: [], trashVerified: false,
+  appVersion: '', dataDirectory: '', backupFolder: '', backgroundImage: null,
+  settings: { autoPin: false, browserEnabled: false, appearance: 'gold_noir', lockMinutes: 10, clipboardSeconds: 30 }, entries: [], spaces: [], trash: [], trashVerified: false,
 };
 const sections = [
   { tab: 'pins', text: '置顶便笺', icon: Pin },
@@ -56,8 +58,10 @@ function App() {
   });
   const [status, setStatus] = useState(empty);
   const pinBoard = usePinBoard();
+  const backgroundId = status.backgroundImage?.id;
+  const [background, setBackground] = useState<{ id: string; url: string }>();
+  const backgroundUrl = background && background.id === backgroundId ? background.url : undefined;
   const [notice, setNotice] = useState('');
-  const [saving, setSaving] = useState(false);
   const [browserBusy, setBrowserBusy] = useState(false);
   const lookAndFeel = mac ? 'Option' : 'Alt';
 
@@ -67,6 +71,17 @@ function App() {
     if (!desktop) return;
     void invoke<Status>('state').then(setStatus).catch(error => setNotice(message(error)));
   }, []);
+  useEffect(() => {
+    if (!backgroundId) {
+      setBackground(undefined);
+      return;
+    }
+    let active = true;
+    void invoke<string | null>('get_workspace_background', { id: backgroundId }).then(url => {
+      if (active && url) setBackground({ id: backgroundId, url });
+    }).catch(error => { if (active) setNotice(message(error)); });
+    return () => { active = false; };
+  }, [backgroundId]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(''), 5200);
@@ -79,16 +94,8 @@ function App() {
     catch (error) { setNotice(message(error)); }
   }
 
-  async function unlock(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const fields = new FormData(form);
-    const password = String(fields.get('master') ?? '');
-    const confirmation = String(fields.get('confirmation') ?? '');
-    setSaving(true);
-    form.reset();
-    await perform<Status>('unlock', { password, confirmation }, setStatus);
-    setSaving(false);
+  async function unlock(password: string, confirmation: string) {
+    setStatus(await invoke<Status>('unlock', { password, confirmation }));
   }
 
   function toggleRail() {
@@ -111,7 +118,9 @@ function App() {
     void perform<Status>('auto_pin', { enabled }, setStatus);
   }
 
-  return <div className="workspace" data-rail-collapsed={railCollapsed} data-appearance={status.settings.appearance}>
+  return <div className="workspace" data-rail-collapsed={railCollapsed} data-appearance={status.settings.appearance}
+    data-custom-background={backgroundUrl ? '' : undefined}>
+    <div className="workspace-backdrop" aria-hidden="true">{backgroundUrl && <img src={backgroundUrl} alt=""/>}</div>
     <aside className="rail">
       <div className="rail-header">
         <div className="brand"><img src={logo} alt=""/><span className="rail-label">WorkDove</span></div>
@@ -133,7 +142,7 @@ function App() {
         </button>
       </nav>
     </aside>
-    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' && status.unlocked ? "main vault-main" : "main"}>
+    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' ? (status.unlocked ? "main vault-main" : "main vault-access-main") : tab === 'settings' ? "main settings-main" : "main"}>
       {notice && <p className="notice" role="status">{notice}</p>}
       {tab === 'pins' && <PinWorkspace board={pinBoard} autoPin={status.settings.autoPin}
         toggleAutoPin={setAutoPin} openVault={() => setTab('vault')}
@@ -142,25 +151,14 @@ function App() {
         </span> : <small className="muted">快捷键已被占用</small>}/>}
       {tab === 'vault' && (status.unlocked
         ? <VaultWorkspace status={status} clipboardSeconds={status.settings.clipboardSeconds} update={setStatus} lock={() => perform('lock_vault')}/>
-        : <>
-        <Banner title="账号保险库" description="网站账号加密存储在本机。解锁后可查看、编辑或在 Chrome 填充。"
-          action={<span className="badge"><LockKeyhole size={13}/>已锁定</span>}/>
-        <form className="card narrow" onSubmit={unlock}>
-          <div className="tile"><ShieldCheck size={21}/></div>
-          <h2>{status.exists ? '解锁保险库' : '创建保险库'}</h2>
-          <p className="muted">{status.exists ? '输入主密码以访问保存的账号。' : '设置至少 6 个字符的主密码。请妥善保管，丢失后无法找回。'}</p>
-          <label>主密码<input name="master" required maxLength={1024} type="password" autoComplete="off"/></label>
-          {!status.exists && <label>确认主密码<input name="confirmation" required maxLength={1024} type="password" autoComplete="off"/></label>}
-          <button className="primary" disabled={saving}>{status.exists ? '解锁' : '创建并解锁'}</button>
-        </form>
-      </>)}
+        : <VaultAccess exists={status.exists} unlock={unlock}/>)}
       {tab === 'browser' && <>
         <Banner title="浏览器连接" description="用 Chrome 扩展从本机保险库填充当前网站的登录字段。"
           action={<span className={'badge ' + (browserEnabled ? 'success' : '')}><span className="dot"/>
             {!status.bridgeAvailable ? '连接不可用' : browserEnabled ? '已启用' : '未启用'}</span>}/>
         {chrome}
       </>}
-      {tab === 'settings' && <SettingsPage status={status} update={setStatus} notify={setNotice} chrome={chrome}
+      {tab === 'settings' && <SettingsPage status={status} update={setStatus} notify={setNotice} chrome={chrome} backgroundUrl={backgroundUrl}
         shortcut={lookAndFeel + ' + Shift + V'} lock={() => perform('lock_vault')} goToVault={() => setTab('vault')}/>}
     </main>
   </div>;

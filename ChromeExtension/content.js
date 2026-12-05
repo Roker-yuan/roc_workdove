@@ -82,7 +82,8 @@
     const style = document.createElement('style');
     style.textContent = `
       div{padding:5px;border:1px solid #a7bebf;border-radius:9px;background:#f8fdfb;color:#172c41;
-      box-shadow:0 8px 26px #172c4140;font:13px system-ui,sans-serif;max-height:min(250px,44vh);overflow:auto}
+      box-shadow:0 8px 26px #172c4140;font:13px system-ui,sans-serif;max-height:min(250px,44vh);overflow:auto;scrollbar-width:none}
+      div::-webkit-scrollbar{display:none}
       header{padding:5px 7px;color:#416462;font-size:11px;font-weight:bold}
       button{background:transparent;color:inherit;cursor:pointer;display:block;width:100%;padding:7px;
       border:0;text-align:left;border-radius:4px;font:inherit;overflow-wrap:anywhere}

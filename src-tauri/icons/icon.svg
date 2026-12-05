@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="WorkDove">
+  <defs>
+    <linearGradient id="sky" x1="20" y1="4" x2="76" y2="97" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4EC7F2"/>
+      <stop offset=".48" stop-color="#248CE9"/>
+      <stop offset="1" stop-color="#1A66DD"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1" gradientTransform="translate(20 12) scale(78 72)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B8F6FF" stop-opacity=".45"/>
+      <stop offset="1" stop-color="#8DEFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="upper-wing" x1="74" y1="27" x2="24" y2="50" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#E6F8FF"/>
+    </linearGradient>
+    <linearGradient id="lower-wing" x1="75" y1="26" x2="65" y2="79" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset=".65" stop-color="#F5FCFF"/>
+      <stop offset="1" stop-color="#D2EFFF"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="64" y1="36" x2="34" y2="75" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#A6E5FF"/>
+      <stop offset="1" stop-color="#56C0EF"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="25" y1="6" x2="74" y2="96" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".64"/>
+      <stop offset=".65" stop-color="#C9EEFF" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#083B9C" stop-opacity=".22"/>
+    </linearGradient>
+    <path id="tile" d="M34 4h32c20 0 30 10 30 30v32c0 20-10 30-30 30H34C14 96 4 86 4 66V34C4 14 14 4 34 4Z"/>
+  </defs>
+  <use href="#tile" fill="url(#sky)"/>
+  <use href="#tile" fill="url(#light)"/>
+  <use href="#tile" fill="none" stroke="url(#edge)" stroke-width=".55"/>
+  <path d="m20 48 59-24-11.4 56.6L50.4 64.8 36 78V59.3Z" fill="#104C9E" opacity=".19" transform="translate(0 1.7)"/>
+  <g aria-label="纸飞机">
+    <path d="m20 48 59-24-43 35.3Z" fill="url(#upper-wing)"/>
+    <path d="M36 59.3 79 24 50.4 64.8 36 78Z" fill="url(#fold)"/>
+    <path d="M50.4 64.8 79 24 67.6 80.6Z" fill="url(#lower-wing)"/>
+  </g>
+  <circle cx="23" cy="74.5" r="4" fill="#1D58A8" opacity=".24"/>
+  <circle cx="23" cy="73.5" r="3.7" fill="#FFE187"/>
+</svg>

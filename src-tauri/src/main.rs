@@ -8,6 +8,7 @@ mod updates;
 mod vault;
 mod vault_management;
 mod vault_transfer;
+mod workspace_background;
 
 use pins::Pin;
 use preferences::Settings;
@@ -34,6 +35,7 @@ use zeroize::Zeroizing;
 #[derive(Default)]
 struct Inner {
     settings: Settings,
+    background: Option<workspace_background::Background>,
     session: Option<Session>,
     busy: bool,
     generation: u64,
@@ -81,7 +83,8 @@ impl Desktop {
             "hotkeyAvailable": inner.hotkey_available, "bridgeAvailable": inner.bridge_available, "entries": entries,
             "spaces": spaces, "trash": trash, "trashVerified": inner.verified_admin,
             "appVersion": env!("CARGO_PKG_VERSION"), "dataDirectory": self.data,
-            "backupFolder": inner.settings.backup_folder(&self.data)
+            "backupFolder": inner.settings.backup_folder(&self.data),
+            "backgroundImage": inner.background.as_ref().map(|background| &background.meta)
         })
     }
 
@@ -394,6 +397,7 @@ fn main() {
                 data: data.clone(),
                 state: Mutex::new(Inner {
                     settings,
+                    background: workspace_background::Background::load(&data),
                     previous_clip: initial,
                     hotkey_available,
                     ..Default::default()
@@ -489,6 +493,9 @@ fn main() {
             unlock,
             lock_vault,
             preferences::set_preference,
+            workspace_background::choose_workspace_background,
+            workspace_background::get_workspace_background,
+            workspace_background::clear_workspace_background,
             preferences::choose_backup_directory,
             preferences::open_settings_folder,
             preferences::create_backup,

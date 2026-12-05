@@ -17,11 +17,15 @@ use zeroize::Zeroizing;
 #[serde(rename_all = "snake_case")]
 pub enum Appearance {
     #[default]
-    Default,
-    Mist,
+    #[serde(alias = "default")]
+    GoldNoir,
+    #[serde(alias = "mist")]
+    DeepOcean,
     Forest,
-    Violet,
-    Sand,
+    #[serde(alias = "violet")]
+    RoseDusk,
+    #[serde(alias = "sand")]
+    SilverMist,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,7 +44,7 @@ impl Default for Settings {
         Self {
             auto_pin: false,
             browser_enabled: false,
-            appearance: Appearance::Default,
+            appearance: Appearance::GoldNoir,
             lock_minutes: 10,
             clipboard_seconds: 30,
             backup_directory: None,
@@ -259,6 +263,24 @@ pub async fn restore_backup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_theme_preferences_map_to_the_new_palettes() {
+        for (previous, current) in [
+            ("default", "gold_noir"),
+            ("mist", "deep_ocean"),
+            ("forest", "forest"),
+            ("violet", "rose_dusk"),
+            ("sand", "silver_mist"),
+        ] {
+            let appearance: Appearance =
+                serde_json::from_value(serde_json::json!(previous)).unwrap();
+            assert_eq!(
+                serde_json::to_value(appearance).unwrap(),
+                serde_json::json!(current)
+            );
+        }
+    }
 
     #[test]
     fn existing_settings_pick_up_new_defaults_and_invalid_timers_are_replaced() {

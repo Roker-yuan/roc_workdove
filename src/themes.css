@@ -1,0 +1,115 @@
+/* The swatches use the same colors as the workspace. */
+[data-appearance="gold_noir"] {
+  --workspace-base: #141210;
+  --workspace-rail: #1c1915;
+  --workspace-pane: #1b1815;
+  --white: #221e19;
+  --ink: #f6eee1;
+  --muted: #c5b7a6;
+  --blue: #f1c477;
+  --workspace-halo: #a47543;
+}
+[data-appearance="deep_ocean"] {
+  --workspace-base: #0c1723;
+  --workspace-rail: #112030;
+  --workspace-pane: #132334;
+  --white: #182b3e;
+  --ink: #edf6ff;
+  --muted: #a9bfd4;
+  --blue: #8bccff;
+  --workspace-halo: #367bb2;
+}
+[data-appearance="forest"] {
+  --workspace-base: #101a13;
+  --workspace-rail: #17251b;
+  --workspace-pane: #1a291e;
+  --white: #1d3023;
+  --ink: #edf5ea;
+  --muted: #b4c8b2;
+  --blue: #a4d6a1;
+  --workspace-halo: #537e4e;
+}
+[data-appearance="rose_dusk"] {
+  --workspace-base: #1e141d;
+  --workspace-rail: #271b26;
+  --workspace-pane: #2a1e2a;
+  --white: #342536;
+  --ink: #fbf0f7;
+  --muted: #d6bbcc;
+  --blue: #f5b4d6;
+  --workspace-halo: #a76b8b;
+}
+[data-appearance="silver_mist"] {
+  --workspace-base: #edf0ef;
+  --workspace-rail: #f1f4f3;
+  --workspace-pane: #f7f8f7;
+  --white: #fff;
+  --ink: #202d32;
+  --muted: #4c6067;
+  --blue: #205779;
+  --workspace-halo: #c4ad82;
+}
+.workspace {
+  isolation: isolate;
+  position: relative;
+  color: var(--ink);
+  --accent-on: #1c2024;
+  --accent-hover: color-mix(in srgb, var(--blue) 87%, white);
+  --line: color-mix(in srgb, var(--ink) 17%, var(--white));
+  --hover: color-mix(in srgb, var(--ink) 7%, var(--white));
+  --selected: color-mix(in srgb, var(--blue) 17%, var(--white));
+  --selected-line: color-mix(in srgb, var(--blue) 50%, var(--white));
+  --field-surface: color-mix(in srgb, var(--workspace-base) 60%, var(--white));
+  --quiet-surface: color-mix(in srgb, var(--workspace-pane) 65%, var(--white));
+  --rail-surface: var(--workspace-rail);
+  --content-surface: var(--workspace-pane);
+  --card-surface: var(--white);
+  --input-surface: var(--white);
+  --teal: #9ddcb5;
+  --success-ink: #aae5c2;
+  --success-surface: #233b2d;
+  --warning-ink: #f1d5a2;
+  --warning-surface: #392c1c;
+  --error-ink: #ffb7c1;
+  --error-surface: #46272e;
+  color-scheme: dark;
+  background: var(--workspace-base);
+}
+.workspace[data-appearance="silver_mist"] {
+  color-scheme: light;
+  --accent-on: #fff;
+  --accent-hover: #17415b;
+  --teal: #167666;
+  --success-ink: #126050;
+  --success-surface: #e8f6f0;
+  --warning-ink: #664b1d;
+  --warning-surface: #faf0d7;
+  --error-ink: #922c3a;
+  --error-surface: #fdf0f2;
+}
+.workspace-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 76% 3%, color-mix(in srgb, var(--workspace-halo) 39%, transparent), transparent 58%), var(--workspace-base);
+}
+.workspace-backdrop img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+.workspace[data-custom-background] .workspace-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(120deg, color-mix(in srgb, var(--workspace-base) 83%, transparent),
+    color-mix(in srgb, var(--workspace-base) 69%, transparent) 58%, color-mix(in srgb, var(--workspace-base) 82%, transparent));
+}
+.workspace[data-custom-background] {
+  --rail-surface: color-mix(in srgb, var(--workspace-rail) 78%, transparent);
+  --content-surface: color-mix(in srgb, var(--workspace-pane) 69%, transparent);
+  --card-surface: color-mix(in srgb, var(--white) 79%, transparent);
+}

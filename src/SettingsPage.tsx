@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Archive, ExternalLink, FolderOpen, Globe, Info, LockKeyhole, Palette, Pin, ShieldCheck } from 'lucide-react';
+import { Archive, ExternalLink, FolderOpen, Globe, Image as ImageIcon, Info, LockKeyhole, Palette, Pin, ShieldCheck, Upload, X } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
 import { AppUpdates } from './AppUpdates';
 import './settings.css';
 
-const backgrounds = [
-  { value: 'default', label: '默认' }, { value: 'mist', label: '雾蓝' },
-  { value: 'forest', label: '森林' }, { value: 'violet', label: '暮紫' }, { value: 'sand', label: '暖沙' },
+const themes = [
+  { value: 'gold_noir', label: '金曜黑', description: '暖金与炭黑' },
+  { value: 'deep_ocean', label: '深海蓝', description: '深蓝与冷光' },
+  { value: 'forest', label: '森林绿', description: '松绿与柔光' },
+  { value: 'rose_dusk', label: '暮玫瑰', description: '暗紫与玫瑰粉' },
+  { value: 'silver_mist', label: '银雾浅', description: '浅银灰与雾光' },
 ] as const;
 
-export type Appearance = (typeof backgrounds)[number]['value'];
+export type Appearance = (typeof themes)[number]['value'];
 export type SettingsStatus = {
   exists: boolean;
   unlocked: boolean;
@@ -19,6 +22,7 @@ export type SettingsStatus = {
   appVersion: string;
   dataDirectory: string;
   backupFolder: string;
+  backgroundImage: { id: string; name: string } | null;
   settings: {
     autoPin: boolean;
     browserEnabled: boolean;
@@ -61,9 +65,9 @@ export function ChromeConnection({ enabled, available, busy, change, openFolder 
   </Card>;
 }
 
-export function SettingsPage<T extends SettingsStatus>({ status, update, notify, chrome, shortcut, lock, goToVault }: {
+export function SettingsPage<T extends SettingsStatus>({ status, update, notify, chrome, shortcut, lock, goToVault, backgroundUrl }: {
   status: T; update: (status: T) => void; notify: (message: string) => void;
-  chrome: ReactNode; shortcut: string; lock: () => void; goToVault: () => void;
+  chrome: ReactNode; backgroundUrl?: string; shortcut: string; lock: () => void; goToVault: () => void;
 }) {
   const [section, setSection] = useState<Section>('general');
   const [busy, setBusy] = useState(false);
@@ -116,69 +120,92 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
           onClick={() => setSection(id)}>{label}</button>)}
       </nav>
     </header>
-    {section === 'general' && <>
-      <Card icon={<Palette size={20}/>} title="工作区背景">
-        <div className="settings-backgrounds">
-          {backgrounds.map(({ value, label }) => <button key={value} className="settings-swatch" data-appearance={value}
-            aria-pressed={settings.appearance === value} disabled={busy} onClick={() => preference('appearance', value)}>
-            <span aria-hidden="true"/>{label}
-          </button>)}
-        </div>
-      </Card>
-      <Card icon={<Pin size={20}/>} title="置顶便笺">
-        <label className="settings-row"><span><strong>复制后自动置顶</strong><small>新复制的文本会显示在便笺中。</small></span>
-          <input className="switch" type="checkbox" checked={settings.autoPin} disabled={busy}
-            onChange={event => void perform<T>('auto_pin', { enabled: event.target.checked }, update)}/>
-        </label>
-        <div className="settings-row"><span><strong>置顶快捷键</strong><small>复制资料后按快捷键，即可置顶剪贴板文本。</small></span>
-          <span>{status.hotkeyAvailable ? <kbd>{shortcut}</kbd> : '快捷键已被占用'}</span>
-        </div>
-      </Card>
-      <Card icon={<ShieldCheck size={20}/>} title="保险库安全">
-        <label className="settings-row"><span><strong>自动锁定</strong><small>保险库闲置达到所选时长后锁定。</small></span>
-          <select value={settings.lockMinutes} disabled={busy} onChange={event => preference('lock_minutes', Number(event.target.value))}>
-            {[1, 5, 10, 15, 30].map(value => <option key={value} value={value}>{value} 分钟</option>)}
-          </select>
-        </label>
-        <label className="settings-row"><span><strong>登录信息剪贴板清理</strong><small>到时清理由 WorkDove 写入、仍留在剪贴板上的登录信息。</small></span>
-          <select value={settings.clipboardSeconds} disabled={busy} onChange={event => preference('clipboard_seconds', Number(event.target.value))}>
-            {[15, 30, 60].map(value => <option key={value} value={value}>{value} 秒</option>)}
-          </select>
-        </label>
-        {status.unlocked && <div className="settings-actions"><button className="secondary" onClick={lock}><LockKeyhole size={15}/>立即锁定</button></div>}
-      </Card>
-    </>}
-    {section === 'browser' && chrome}
-    {section === 'data' && <>
-      <Card icon={<FolderOpen size={20}/>} title="备份目录">
-        <p className="settings-path">{status.backupFolder || '正在读取目录…'}</p>
-        <div className="actions settings-actions">
-          <button className="secondary" disabled={busy} onClick={() => void perform<T | null>('choose_backup_directory', {}, next => {
-            if (next) { update(next); notify('备份目录已更新。'); }
-          })}><FolderOpen size={15}/>更换目录</button>
-          <button className="secondary" disabled={busy} onClick={() => void perform('open_settings_folder', { folder: 'backup' })}>打开备份目录</button>
-        </div>
-      </Card>
-      <Card icon={<Archive size={20}/>} title="加密备份">
-        <div className="settings-row"><span><strong>创建备份</strong><small>将当前保险库以加密文件保存到备份目录。</small></span>
-          <button className="primary" disabled={busy || !status.exists} onClick={() => void perform<string>('create_backup', {}, path => {
-            notify('已创建加密备份 ' + path.split(/[\\/]/).at(-1));
-          })}>立即备份</button>
-        </div>
-        <div className="settings-row"><span><strong>从备份恢复</strong><small>{status.exists ? '可在尚未创建保险库的设备上恢复。' : '选择备份文件，输入备份时使用的主密码。'}</small></span>
-          <button className="secondary" disabled={busy || status.exists} onClick={() => { setRestoreError(''); setRestore(true); }}>恢复备份</button>
-        </div>
-      </Card>
-      <Card icon={<FolderOpen size={20}/>} title="本机数据">
-        <p className="settings-path">{status.dataDirectory || '正在读取目录…'}</p>
-        <div className="settings-actions"><button className="secondary" disabled={busy} onClick={() => void perform('open_settings_folder', { folder: 'data' })}>打开数据目录</button></div>
-      </Card>
-    </>}
-    {section === 'about' && <Card icon={<Info size={20}/>} title="关于 WorkDove">
-      <div className="settings-app"><img src={logo} alt=""/><div><strong>WorkDove</strong><p>屏幕置顶便笺与本机账号保险库</p></div></div>
-      <div className="settings-row"><strong>当前版本</strong><span>{status.appVersion ? 'v' + status.appVersion : '—'}</span></div>
-      <AppUpdates/>
-    </Card>}
+    <div className="settings-content" key={section} role="region" aria-label="设置内容" tabIndex={0}>
+      <div className="settings-content-inner">
+        {section === 'general' && <>
+          <Card icon={<Palette size={20}/>} title="外观主题">
+            <div className="settings-backgrounds" role="group" aria-label="主题风格">
+              {themes.map(({ value, label, description }) => <button key={value} className="settings-swatch"
+                aria-label={label} aria-pressed={settings.appearance === value} disabled={busy} onClick={() => preference('appearance', value)}>
+                <span className="settings-theme-preview" data-appearance={value} aria-hidden="true"/>
+                <strong>{label}</strong><small>{description}</small>
+              </button>)}
+            </div>
+          </Card>
+          <Card icon={<ImageIcon size={20}/>} title="自定义应用背景">
+            <div className="settings-row settings-image-row">
+              <span><strong>{status.backgroundImage?.name ?? '背景图'}</strong><small>支持 JPG、PNG、WebP，最大 10 MB。</small></span>
+              <div className="actions">
+                <button className="secondary" disabled={busy} onClick={() => void perform<T | null>('choose_workspace_background', {}, next => {
+                  if (next) { update(next); notify('背景图已更新。'); }
+                })}><Upload size={15}/>{status.backgroundImage ? '更换背景' : '上传背景'}</button>
+                {status.backgroundImage && <button className="secondary" disabled={busy}
+                  onClick={() => void perform<T>('clear_workspace_background', {}, next => { update(next); notify('已清除背景图。'); })}>
+                  <X size={15}/>清除
+                </button>}
+              </div>
+            </div>
+            {backgroundUrl && <figure className="settings-image-preview">
+              <img src={backgroundUrl} alt="当前背景图预览"/>
+              <figcaption>背景铺满主界面，并根据主题调整蒙层，方便阅读文字。</figcaption>
+            </figure>}
+          </Card>
+          <Card icon={<Pin size={20}/>} title="置顶便笺">
+            <label className="settings-row"><span><strong>复制后自动置顶</strong><small>新复制的文本会显示在便笺中。</small></span>
+              <input className="switch" type="checkbox" checked={settings.autoPin} disabled={busy}
+                onChange={event => void perform<T>('auto_pin', { enabled: event.target.checked }, update)}/>
+            </label>
+            <div className="settings-row"><span><strong>置顶快捷键</strong><small>复制资料后按快捷键，即可置顶剪贴板文本。</small></span>
+              <span>{status.hotkeyAvailable ? <kbd>{shortcut}</kbd> : '快捷键已被占用'}</span>
+            </div>
+          </Card>
+          <Card icon={<ShieldCheck size={20}/>} title="保险库安全">
+            <label className="settings-row"><span><strong>自动锁定</strong><small>保险库闲置达到所选时长后锁定。</small></span>
+              <select value={settings.lockMinutes} disabled={busy} onChange={event => preference('lock_minutes', Number(event.target.value))}>
+                {[1, 5, 10, 15, 30].map(value => <option key={value} value={value}>{value} 分钟</option>)}
+              </select>
+            </label>
+            <label className="settings-row"><span><strong>登录信息剪贴板清理</strong><small>到时清理由 WorkDove 写入、仍留在剪贴板上的登录信息。</small></span>
+              <select value={settings.clipboardSeconds} disabled={busy} onChange={event => preference('clipboard_seconds', Number(event.target.value))}>
+                {[15, 30, 60].map(value => <option key={value} value={value}>{value} 秒</option>)}
+              </select>
+            </label>
+            {status.unlocked && <div className="settings-actions"><button className="secondary" onClick={lock}><LockKeyhole size={15}/>立即锁定</button></div>}
+          </Card>
+        </>}
+        {section === 'browser' && chrome}
+        {section === 'data' && <>
+          <Card icon={<FolderOpen size={20}/>} title="备份目录">
+            <p className="settings-path">{status.backupFolder || '正在读取目录…'}</p>
+            <div className="actions settings-actions">
+              <button className="secondary" disabled={busy} onClick={() => void perform<T | null>('choose_backup_directory', {}, next => {
+                if (next) { update(next); notify('备份目录已更新。'); }
+              })}><FolderOpen size={15}/>更换目录</button>
+              <button className="secondary" disabled={busy} onClick={() => void perform('open_settings_folder', { folder: 'backup' })}>打开备份目录</button>
+            </div>
+          </Card>
+          <Card icon={<Archive size={20}/>} title="加密备份">
+            <div className="settings-row"><span><strong>创建备份</strong><small>将当前保险库以加密文件保存到备份目录。</small></span>
+              <button className="primary" disabled={busy || !status.exists} onClick={() => void perform<string>('create_backup', {}, path => {
+                notify('已创建加密备份 ' + path.split(/[\\/]/).at(-1));
+              })}>立即备份</button>
+            </div>
+            <div className="settings-row"><span><strong>从备份恢复</strong><small>{status.exists ? '可在尚未创建保险库的设备上恢复。' : '选择备份文件，输入备份时使用的主密码。'}</small></span>
+              <button className="secondary" disabled={busy || status.exists} onClick={() => { setRestoreError(''); setRestore(true); }}>恢复备份</button>
+            </div>
+          </Card>
+          <Card icon={<FolderOpen size={20}/>} title="本机数据">
+            <p className="settings-path">{status.dataDirectory || '正在读取目录…'}</p>
+            <div className="settings-actions"><button className="secondary" disabled={busy} onClick={() => void perform('open_settings_folder', { folder: 'data' })}>打开数据目录</button></div>
+          </Card>
+        </>}
+        {section === 'about' && <Card icon={<Info size={20}/>} title="关于 WorkDove">
+          <div className="settings-app"><img src={logo} alt=""/><div><strong>WorkDove</strong><p>屏幕置顶便笺与本机账号保险库</p></div></div>
+          <div className="settings-row"><strong>当前版本</strong><span>{status.appVersion ? 'v' + status.appVersion : '—'}</span></div>
+          <AppUpdates/>
+        </Card>}
+      </div>
+    </div>
     {restore && <dialog ref={modal} className="settings-dialog" onCancel={event => { if (busy) event.preventDefault(); else setRestore(false); }}>
       <form onSubmit={restoreBackup}>
         <h2>恢复加密备份</h2>

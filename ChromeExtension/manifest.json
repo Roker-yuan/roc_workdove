@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "WorkDove 登录填充",
   "description": "从本机 WorkDove 保险库填充当前网站的登录字段。",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqt7L7PFnMLwrVDeVYx7RPEtROKRcLb0XNrg29u+pardhzpMLL1Nro/Xa9NmYdjWrdsm9JiS96BN25YhG9Nw/M/XqOC17purlDJtw3zMw4aXIWvtD7K82MI+y6n78wYpa1yBCrTb1fjxSbF/3+Ot0i6CrZXaOSEK5h34lLlHBzYty2xbDN7D4BYK6eoApQVaDtXW8LofE2xUsQvMaOcgHOCrhCVeK8NgtHt9hX23f3htVVOrWa3ItujrnOqcETeTFbFv5OVgUNnbIcgCZK83Ik6nGd++RuUYXm7Bf9kzTdaJf+nZhvRAf3EQPzwhi5ASj1GFwcxKtbyQEOk+1rqZx7QIDAQAB",
   "permissions": ["nativeMessaging"],
   "background": {"service_worker": "background.js"},
