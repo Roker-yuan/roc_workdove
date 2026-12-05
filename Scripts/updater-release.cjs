@@ -58,21 +58,22 @@ function configure(output) {
   fs.writeFileSync(output, JSON.stringify(config, null, 2) + '\n');
 }
 
-function oneFile(directory, pattern) {
-  const names = fs.readdirSync(directory).filter(name => pattern.test(name));
+function oneFile(directory, pattern, versionPart) {
+  const names = fs.readdirSync(directory).filter(name => pattern.test(name) && (!versionPart || name.includes(versionPart)));
   if (names.length !== 1) throw new Error('Expected exactly one ' + pattern + ' artifact in ' + directory);
   return path.join(directory, names[0]);
 }
 
 function stage(rustTarget, output) {
+  const versionPart = '_' + version() + '_';
   const target = targets.find(entry => entry.rust === rustTarget);
   if (!target) throw new Error('Unsupported Rust target: ' + rustTarget);
   const bundle = path.join(root, 'src-tauri', 'target', rustTarget, 'release', 'bundle');
   const mac = target.platform.startsWith('darwin');
   const directory = mac ? 'macos' : 'nsis';
-  const updater = oneFile(path.join(bundle, directory), mac ? /\.app\.tar\.gz$/ : /-setup\.exe$/);
+  const updater = oneFile(path.join(bundle, directory), mac ? /\.app\.tar\.gz$/ : /-setup\.exe$/, mac ? undefined : versionPart);
   const files = [[directory, updater], [directory, updater + '.sig']];
-  if (mac) files.push(['dmg', oneFile(path.join(bundle, 'dmg'), /\.dmg$/)]);
+  if (mac) files.push(['dmg', oneFile(path.join(bundle, 'dmg'), /\.dmg$/, versionPart)]);
   for (const [folder, source] of files) {
     const destination = path.join(output, folder);
     fs.mkdirSync(destination, { recursive: true });
