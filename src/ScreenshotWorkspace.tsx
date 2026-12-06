@@ -96,7 +96,7 @@ export function ScreenshotWorkspace({ settings, update, mac }: {
       <h2 id="capture-feedback"><Volume2 size={19}/>操作反馈</h2>
       <label className="capture-preferences-row">复制和保存提示音
         <input type="checkbox" disabled={busy} checked={settings.sound} onChange={event => void change('sound', event.target.checked)}/></label>
-      <label className="capture-preferences-row">显示复制成功提示
+      <label className="capture-preferences-row">在 WorkDove 主窗口提示复制成功
         <input type="checkbox" disabled={busy} checked={settings.copyFeedback}
           onChange={event => void change('copy_feedback', event.target.checked)}/></label>
     </section>

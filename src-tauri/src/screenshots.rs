@@ -23,7 +23,10 @@ use std::{
         Arc, Mutex,
     },
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{
+    ipc::{InvokeBody, Request},
+    AppHandle, Emitter, Manager, State, WebviewWindow,
+};
 use tauri_plugin_dialog::DialogExt;
 
 pub(crate) const MAX_PIXELS: u64 = 48_000_000;
@@ -230,14 +233,7 @@ pub async fn read_screenshot_clipboard(
 #[tauri::command]
 pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool) -> Result<bool> {
     from(&window, OVERLAY)?;
-    let state = app.state::<Screenshots>();
-    let picture = state
-        .session
-        .lock()
-        .unwrap()
-        .image
-        .clone()
-        .ok_or("请先截图。")?;
+    let picture = app.state::<Screenshots>().current()?;
     let settings = app
         .state::<Desktop>()
         .state
@@ -295,10 +291,11 @@ pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool
             };
             crate::vault::write_atomic(&path, &bytes, automatic)?;
         } else {
-            copy_png(&encode(&picture)?)?;
+            copy_image(DynamicImage::ImageRgba8(picture.as_ref().clone()))?;
+            copy_feedback(&app, &settings);
         }
-        if settings.sound {
-            screenshot_settings::sound();
+        if save && settings.sound {
+            screenshot_settings::sound(&app);
         }
         Ok(true)
     })
@@ -389,21 +386,61 @@ pub async fn apply_screenshot(
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let data = STANDARD.decode(png).map_err(|_| "无法读取标注图片。")?;
-        let mut reader =
-            image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Png);
-        let mut limits = image::Limits::default();
-        limits.max_image_width = Some(16_384);
-        limits.max_image_height = Some(32_768);
-        limits.max_alloc = Some(MAX_PIXELS * 4);
-        reader.limits(limits);
-        let image = reader
-            .decode()
-            .map_err(|_| "无法读取标注图片。")?
-            .into_rgba8();
+        let image = decode_edited_png(&data)?.into_rgba8();
         commit(&handle.state::<Screenshots>(), image, false)
     })
     .await
     .map_err(|_| "应用标注时发生错误。")?
+}
+
+fn decode_edited_png(data: &[u8]) -> Result<DynamicImage> {
+    let mut reader = image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(MAX_PIXELS * 4);
+    reader.limits(limits);
+    reader.decode().map_err(|_| "无法读取标注图片。".into())
+}
+
+#[tauri::command]
+pub async fn copy_edited_screenshot(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<()> {
+    from(&window, OVERLAY)?;
+    let InvokeBody::Raw(png) = request.body() else {
+        return Err("无法读取标注图片。".into());
+    };
+    if png.len() > 66_000_000 {
+        return Err("标注后的图片太大，请先裁剪。".into());
+    }
+    let png = png.clone();
+    let settings = app
+        .state::<Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_image(decode_edited_png(&png)?)?;
+        copy_feedback(&app, &settings);
+        Ok(())
+    })
+    .await
+    .map_err(|_| "复制截图失败。")?
+}
+
+fn copy_feedback(app: &AppHandle, settings: &screenshot_settings::ScreenshotSettings) {
+    if settings.sound {
+        screenshot_settings::sound(app);
+    }
+    if settings.copy_feedback {
+        let _ = app.emit_to("main", "screenshot-copied", ());
+    }
 }
 
 #[tauri::command]
@@ -488,13 +525,15 @@ pub async fn copy_floating_screenshot(
     state: State<'_, Screenshots>,
 ) -> Result<()> {
     let picture = float_for(&window, &state)?;
-    tauri::async_runtime::spawn_blocking(move || copy_png(&encode(&picture)?))
-        .await
-        .map_err(|_| "复制贴图失败。")?
+    tauri::async_runtime::spawn_blocking(move || {
+        copy_image(DynamicImage::ImageRgba8(picture.as_ref().clone()))
+    })
+    .await
+    .map_err(|_| "复制贴图失败。")?
 }
 
-fn copy_png(png: &[u8]) -> Result<()> {
-    let image = RustImageData::from_bytes(png).map_err(|_| "无法处理截图。")?;
+fn copy_image(image: DynamicImage) -> Result<()> {
+    let image = RustImageData::from_dynamic_image(image);
     ClipboardContext::new()
         .and_then(|context| context.set_image(image))
         .map_err(|_| "无法写入剪贴板。".into())

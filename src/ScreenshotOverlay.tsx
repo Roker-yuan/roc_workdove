@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { AppWindow, Clipboard, Copy, Focus, X } from 'lucide-react';
@@ -8,14 +8,15 @@ import { displayCaptureShortcut, type ScreenshotPreview } from './ScreenshotWork
 
 type Position = { x: number; y: number };
 type Rect = { left: number; top: number; right: number; bottom: number };
-type Anchor = { start: Position; corner?: string; rect?: Rect };
-type OverlayState = ScreenPreview & { shortcut: string; copyFeedback: boolean };
+type Anchor = { start: Position; handle?: string; rect?: Rect };
+type SelectedArea = { rect: Rect; capture: boolean; preview: ScreenshotPreview; id: number; revision: number };
+type OverlayState = ScreenPreview & { shortcut: string };
 const corners = ['nw', 'ne', 'sw', 'se'];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(min, max), Math.max(min, value));
 const rectangle = (a: Position, b: Position): Rect => ({
   left: Math.min(a.x, b.x), top: Math.min(a.y, b.y), right: Math.max(a.x, b.x), bottom: Math.max(a.y, b.y),
 });
-const boxStyle = (rect: Rect): CSSProperties => ({
+const boxStyle = (rect: Rect) => ({
   left: rect.left, top: rect.top, width: rect.right - rect.left, height: rect.bottom - rect.top,
 });
 const errorText = (reason: unknown) => typeof reason === 'string' ? reason : '截图操作失败，请重试。';
@@ -39,16 +40,18 @@ function RecognizedText({ value, close }: { value: string; close: () => void }) 
 export function ScreenshotOverlay({ mac }: { mac: boolean }) {
   const [screen, setScreen] = useState<OverlayState>();
   const [draft, setDraft] = useState<Rect>();
-  const [selected, setSelected] = useState<{ rect: Rect; capture: boolean; preview: ScreenshotPreview; id: number }>();
+  const [selected, setSelected] = useState<SelectedArea>();
   const [windows, setWindows] = useState<ScreenshotWindow[]>();
   const [recognized, setRecognized] = useState<string>();
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const anchor = useRef<Anchor>(undefined);
+  const arrowMove = useRef<{ rect: Rect; timer: number }>(undefined);
   const identity = useRef(0);
   const busyRef = useRef(false);
   const root = useRef<HTMLDivElement>(null);
+  const backdrop = useRef<HTMLImageElement>(null);
   const close = () => void invoke('close_desktop_screenshot').catch(reason => setNotice(errorText(reason)));
 
   function center(preview: ScreenshotPreview) {
@@ -56,7 +59,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     const width = preview.width * scale;
     const height = preview.height * scale;
     setSelected({
-      preview, id: ++identity.current, capture: false,
+      preview, id: ++identity.current, revision: identity.current, capture: false,
       rect: { left: (innerWidth - width) / 2, right: (innerWidth + width) / 2,
         top: (innerHeight - height - 40) / 2, bottom: (innerHeight + height - 40) / 2 },
     });
@@ -72,17 +75,37 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     const failure = listen<string>('screenshot-error', ({ payload }) => { setScrolling(false); setNotice(payload); });
     void Promise.all([ready, failure]).then(() => invoke<OverlayState>('screenshot_overlay_state'))
       .then(value => { if (active) setScreen(value); })
-      .catch(reason => { if (active) setNotice(errorText(reason)); });
+      .catch(reason => {
+        if (active) {
+          setNotice(errorText(reason));
+          void invoke('show_screenshot_overlay').catch(close);
+        }
+      });
     function keydown(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !busyRef.current) close();
+      if (event.key === 'Escape' && !event.defaultPrevented && !event.repeat && !busyRef.current) {
+        event.preventDefault();
+        close();
+      }
     }
     window.addEventListener('keydown', keydown);
     return () => {
       active = false;
+      if (arrowMove.current) window.clearTimeout(arrowMove.current.timer);
       window.removeEventListener('keydown', keydown);
       for (const subscription of [ready, failure]) void subscription.then(off => off(), () => {});
     };
   }, []);
+
+  useEffect(() => {
+    if (!screen || !backdrop.current) return;
+    let active = true;
+    void backdrop.current.decode().catch(reason => {
+      if (active) setNotice(errorText(reason));
+    }).then(() => {
+      if (active) return invoke('show_screenshot_overlay');
+    }).catch(reason => { if (active) { setNotice(errorText(reason)); close(); } });
+    return () => { active = false; };
+  }, [screen]);
 
   async function perform(operation: () => Promise<void>) {
     if (busyRef.current) return;
@@ -101,25 +124,68 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     monitor: screen?.monitor, left: rect.left / innerWidth, right: rect.right / innerWidth,
     top: rect.top / innerHeight, bottom: rect.bottom / innerHeight,
   });
+
+  function translated(rect: Rect, dx: number, dy: number): Rect {
+    const x = clamp(dx, -rect.left, innerWidth - rect.right);
+    const y = clamp(dy, -rect.top, innerHeight - rect.bottom);
+    return { left: rect.left + x, top: rect.top + y, right: rect.right + x, bottom: rect.bottom + y };
+  }
+
+  function commitSelection(rect: Rect, previous?: SelectedArea) {
+    return perform(async () => {
+      try {
+        const preview = await invoke<ScreenshotPreview>('crop_screenshot_region', { selection: selection(rect) });
+        const revision = ++identity.current;
+        setSelected({ rect, capture: true, preview, id: previous?.id ?? revision, revision });
+      } finally { setDraft(undefined); }
+    });
+  }
+
+  useEffect(() => {
+    if (!selected?.capture || !screen || scrolling) return;
+    function keydown(event: KeyboardEvent) {
+      if (!event.key.startsWith('Arrow') || event.defaultPrevented || event.isComposing ||
+          event.altKey || event.metaKey || event.ctrlKey || busyRef.current || anchor.current ||
+          document.querySelector('dialog[open]') ||
+          event.target instanceof Element && event.target.closest('input, textarea, select')) return;
+      event.preventDefault();
+      const amount = event.shiftKey ? 10 : 1;
+      const dx = (Number(event.key === 'ArrowRight') - Number(event.key === 'ArrowLeft')) * amount * innerWidth / screen!.preview.width;
+      const dy = (Number(event.key === 'ArrowDown') - Number(event.key === 'ArrowUp')) * amount * innerHeight / screen!.preview.height;
+      const current = arrowMove.current?.rect ?? selected!.rect;
+      const next = translated(current, dx, dy);
+      if (next.left === current.left && next.top === current.top) return;
+      if (arrowMove.current) window.clearTimeout(arrowMove.current.timer);
+      setDraft(next);
+      arrowMove.current = { rect: next, timer: window.setTimeout(() => {
+        arrowMove.current = undefined;
+        void commitSelection(next, selected);
+      }, 90) };
+    }
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, [selected, screen, scrolling]);
+
   function rectAt(event: PointerEvent, gesture: Anchor) {
     const point = position(event);
-    if (!gesture.rect || !gesture.corner) return rectangle(gesture.start, point);
+    if (!gesture.rect || !gesture.handle) return rectangle(gesture.start, point);
+    if (gesture.handle === 'move') return translated(gesture.rect, point.x - gesture.start.x, point.y - gesture.start.y);
     const { left, top, right, bottom } = gesture.rect;
-    const west = gesture.corner.includes('w');
-    const north = gesture.corner.includes('n');
+    const west = gesture.handle.includes('w');
+    const north = gesture.handle.includes('n');
     const x = clamp(point.x + (west ? left : right) - gesture.start.x, 0, innerWidth);
     const y = clamp(point.y + (north ? top : bottom) - gesture.start.y, 0, innerHeight);
     return { left: west ? Math.min(x, right - 4) : left, right: west ? right : Math.max(x, left + 4),
       top: north ? Math.min(y, bottom - 4) : top, bottom: north ? bottom : Math.max(y, top + 4) };
   }
 
-  function start(event: PointerEvent, corner?: string) {
-    if (!screen || !root.current || event.button !== 0 || busyRef.current || scrolling) return;
+  function start(event: PointerEvent, handle?: string) {
+    if (!screen || !root.current || event.button !== 0 || busyRef.current || arrowMove.current || scrolling) return;
     event.stopPropagation();
     const at = position(event);
-    anchor.current = { start: at, corner, rect: corner ? selected?.rect : undefined };
+    anchor.current = { start: at, handle, rect: handle ? selected?.rect : undefined };
     root.current.setPointerCapture(event.pointerId);
-    setDraft(corner && selected ? selected.rect : rectangle(at, at));
+    setDraft(handle && selected ? selected.rect : rectangle(at, at));
     setNotice('');
   }
 
@@ -127,16 +193,17 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     const gesture = anchor.current;
     if (!gesture) return;
     anchor.current = undefined;
-    setDraft(undefined);
     const rect = rectAt(event, gesture);
-    if (rect.right - rect.left < 4 || rect.bottom - rect.top < 4) return;
-    void perform(async () => {
-      const preview = await invoke<ScreenshotPreview>('crop_screenshot_region', { selection: selection(rect) });
-      setSelected({ rect, capture: true, preview, id: ++identity.current });
-    });
+    const start = gesture.rect;
+    if (rect.right - rect.left < 4 || rect.bottom - rect.top < 4 ||
+        start && rect.left === start.left && rect.top === start.top && rect.right === start.right && rect.bottom === start.bottom) {
+      setDraft(undefined);
+      return;
+    }
+    void commitSelection(rect, gesture.handle ? selected : undefined);
   }
 
-  function runAction(operation: ScreenshotAction) {
+  function runAction(operation: ScreenshotAction, editedPng?: ArrayBuffer) {
     return perform(async () => {
       if (operation === 'scroll' && selected?.capture) {
         setScrolling(true);
@@ -149,11 +216,8 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
         await invoke('pin_screenshot');
         close();
       } else if (operation === 'copy' || operation === 'save') {
-        if (!await invoke<boolean>('output_screenshot', { save: operation === 'save' })) return;
-        if (operation === 'copy' && screen?.copyFeedback) {
-          setNotice('截图已复制');
-          await new Promise(resolve => window.setTimeout(resolve, 550));
-        }
+        if (editedPng) await invoke('copy_edited_screenshot', editedPng);
+        else if (!await invoke<boolean>('output_screenshot', { save: operation === 'save' })) return;
         close();
       }
     });
@@ -164,22 +228,27 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     width: Math.round((rect.right - rect.left) / innerWidth * screen.preview.width),
     height: Math.round((rect.bottom - rect.top) / innerHeight * screen.preview.height),
   } : undefined;
-  const toolbar = rect && {
-    left: clamp(rect.left, 10, innerWidth - 630),
-    top: rect.bottom + 90 < innerHeight ? rect.bottom + 12 : clamp(rect.top - 72, 10, innerHeight - 88),
-  };
   return <div className="capture-overlay" ref={root} aria-label="桌面截图"
     onPointerMove={event => { if (anchor.current) setDraft(rectAt(event, anchor.current)); }}
-    onPointerUp={finish} onLostPointerCapture={() => { anchor.current = undefined; setDraft(undefined); }}>
-    {screen && <img className="capture-desktop" src={screen.preview.url} alt="" draggable={false}/>}
+    onPointerUp={finish} onLostPointerCapture={() => {
+      if (anchor.current) { anchor.current = undefined; setDraft(undefined); }
+    }}>
+    {screen && <img className="capture-desktop" ref={backdrop} src={screen.preview.url} alt="" draggable={false}/>}
     <div className="capture-selector" onPointerDown={event => start(event)}/>
     {!rect && <div className="capture-dim"/>}
-    {rect && <div className="capture-frame" style={boxStyle(rect)} aria-hidden="true">
-      {size && <span className={"capture-dimensions" + (rect.top < 35 ? ' capture-dimensions-inside' : '')}>{size.width} × {size.height} 像素</span>}
+    {rect && <div className="capture-frame" style={boxStyle(rect)}>
+      {size && <span className={"capture-dimensions" + (rect.top < 35 ? ' capture-dimensions-inside' : '')}
+        data-movable={selected?.capture && !draft ? '' : undefined}
+        title={selected?.capture ? '拖动移动选区 · 方向键微调' : undefined}
+        onPointerDown={selected?.capture ? event => start(event, 'move') : undefined}>{size.width} × {size.height} 像素</span>}
     </div>}
     {selected && <div hidden={Boolean(draft || scrolling)}>
-      <ScreenshotEditor key={selected.id} style={boxStyle(selected.rect)} toolbar={toolbar ?? {}} action={runAction}
-        close={close} scroll={selected.capture} blocked={busy}/>
+      <ScreenshotEditor key={selected.id} style={boxStyle(selected.rect)} revision={selected.revision} action={runAction}
+        close={close} scroll={selected.capture} blocked={busy || Boolean(draft)}/>
+      {selected.capture && <div className="capture-move-frame" style={boxStyle(selected.rect)} aria-hidden="true">
+        {['top', 'right', 'bottom', 'left'].map(edge => <div key={edge} className={`capture-move-edge capture-move-${edge}`}
+          onPointerDown={event => start(event, 'move')}/>)}
+      </div>}
       {selected.capture && corners.map(corner => <div key={corner} className={`capture-handle capture-handle-${corner}`}
         style={{ left: corner.includes('w') ? selected.rect.left : selected.rect.right,
           top: corner.includes('n') ? selected.rect.top : selected.rect.bottom }} onPointerDown={event => start(event, corner)}/>)}

@@ -70,6 +70,7 @@ function App() {
   const lookAndFeel = mac ? 'Option' : 'Alt';
 
   useNativeEvent<Status>('vault-changed', setStatus);
+  useNativeEvent('screenshot-copied', () => setNotice('截图已复制'));
   useNativeEvent('open-pin-vault', () => setTab('vault'));
   useEffect(() => {
     if (!desktop) return;

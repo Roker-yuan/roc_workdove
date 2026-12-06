@@ -1,6 +1,6 @@
 [package]
 name = "workdove"
-version = "0.2.11"
+version = "0.3.1"
 edition = "2021"
 description = "Desktop clipboard pins and local account vault"
 
@@ -43,7 +43,7 @@ opt-level = 3
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPanel", "NSWindow", "NSResponder", "NSApplication", "NSView", "NSEvent", "NSGraphics", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPanel", "NSRunningApplication", "NSWindow", "NSWorkspace", "NSResponder", "NSApplication", "NSView", "NSEvent", "NSGraphics", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSData", "NSDictionary", "NSString"] }
 objc2-vision = { version = "0.3", default-features = false, features = ["VNRecognizeTextRequest", "VNRequestHandler", "VNRequest", "VNObservation"] }
 
@@ -51,4 +51,4 @@ objc2-vision = { version = "0.3", default-features = false, features = ["VNRecog
 xcap = "0.9.11"
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_System_WinRT", "Win32_Media_Audio", "Win32_UI_WindowsAndMessaging"] }

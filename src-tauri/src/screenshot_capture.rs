@@ -22,9 +22,75 @@ pub struct Scrolling {
     active: AtomicBool,
     snapshot: Mutex<Option<(u32, RgbaImage)>>,
     opening: AtomicBool,
+    return_focus: Mutex<Option<Foreground>>,
 }
 
 pub const OVERLAY: &str = "screenshot-overlay";
+
+#[cfg(target_os = "macos")]
+struct Foreground(objc2::rc::Retained<objc2_app_kit::NSRunningApplication>);
+
+#[cfg(target_os = "macos")]
+impl Foreground {
+    fn current() -> Option<Self> {
+        use objc2_app_kit::{NSRunningApplication, NSWorkspace};
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        (front != NSRunningApplication::currentApplication()).then_some(Self(front))
+    }
+
+    fn restore(self) {
+        use objc2::{runtime::NSObjectProtocol, sel, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSApplicationActivationOptions, NSRunningApplication};
+        let options = NSApplicationActivationOptions::empty();
+        let current = NSRunningApplication::currentApplication();
+        if let Some(main_thread) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(main_thread);
+            if app.respondsToSelector(sel!(yieldActivationToApplication:)) {
+                app.yieldActivationToApplication(&self.0);
+                if self.0.activateFromApplication_options(&current, options) {
+                    return;
+                }
+            }
+        }
+        self.0.activateWithOptions(options);
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct Foreground(isize);
+
+#[cfg(target_os = "windows")]
+impl Foreground {
+    fn current() -> Option<Self> {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId,
+        };
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut process = 0;
+            if window.0.is_null()
+                || GetWindowThreadProcessId(window, Some(&mut process)) == 0
+                || process == std::process::id()
+            {
+                return None;
+            }
+            Some(Self(window.0 as isize))
+        }
+    }
+
+    fn restore(self) {
+        use windows::Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow},
+        };
+        let window = HWND(self.0 as _);
+        unsafe {
+            if IsWindow(Some(window)).as_bool() {
+                let _ = SetForegroundWindow(window);
+            }
+        }
+    }
+}
 
 pub fn shortcut(key: &str) -> Result<tauri_plugin_global_shortcut::Shortcut> {
     key.parse().map_err(|_| "请选择有效的截图快捷键。".into())
@@ -97,21 +163,36 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
         .resizable(false)
         .skip_taskbar(true)
         .visible(false)
+        .focused(false)
         .visible_on_all_workspaces(true)
         .accept_first_mouse(true)
         .build()
         .map_err(|_| "无法打开截图覆盖层。")?;
-    let shown = (|| -> tauri::Result<()> {
+    let positioned = (|| -> tauri::Result<()> {
         overlay.set_position(*target.position())?;
-        overlay.set_size(*target.size())?;
-        overlay.show()?;
-        overlay.set_focus()
+        overlay.set_size(*target.size())
     })();
-    if shown.is_err() {
+    if positioned.is_err() {
         let _ = overlay.destroy();
         return Err("无法显示截图覆盖层。".into());
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn show_screenshot_overlay(window: WebviewWindow) -> Result<()> {
+    from(&window, OVERLAY)?;
+    show_overlay(&window)
+}
+
+fn show_overlay(window: &WebviewWindow) -> Result<()> {
+    if let Some(target) = Foreground::current() {
+        *window.state::<Scrolling>().return_focus.lock().unwrap() = Some(target);
+    }
+    window
+        .show()
+        .and_then(|_| window.set_focus())
+        .map_err(|_| "无法显示截图覆盖层。".into())
 }
 
 pub fn launch(app: &AppHandle) {
@@ -137,14 +218,35 @@ fn screen_capture_allowed() -> bool {
 }
 
 #[tauri::command]
-pub fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
+pub async fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
     from(&window, OVERLAY)?;
-    window.destroy().map_err(|_| "无法关闭截图。".into())
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let overlay = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let target = overlay
+                .state::<Scrolling>()
+                .return_focus
+                .lock()
+                .unwrap()
+                .take();
+            if let Some(target) = target.filter(|_| overlay.is_focused().unwrap_or(false)) {
+                target.restore();
+            }
+            let _ = sender.try_send(overlay.destroy());
+        })
+        .map_err(|_| "无法关闭截图。")?;
+    receiver
+        .recv()
+        .await
+        .ok_or("无法关闭截图。")?
+        .map_err(|_| "无法关闭截图。".into())
 }
 
 pub fn clear_overlay(app: &AppHandle) {
     stop_scroll(app);
     app.state::<Scrolling>().snapshot.lock().unwrap().take();
+    app.state::<Scrolling>().return_focus.lock().unwrap().take();
     app.state::<Screenshots>().clear();
 }
 
@@ -162,8 +264,6 @@ pub fn stop_scroll(app: &AppHandle) -> bool {
 pub struct ScreenPreview {
     monitor: u32,
     preview: Preview,
-    #[serde(rename = "copyFeedback")]
-    copy_feedback: bool,
     shortcut: String,
 }
 
@@ -186,7 +286,6 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
         Ok(ScreenPreview {
             monitor: *id,
             preview: desktop_preview(image)?,
-            copy_feedback: settings.copy_feedback,
             shortcut: settings.shortcut,
         })
     })
@@ -310,8 +409,7 @@ pub async fn begin_scroll_screenshot(
             handle.state::<Screenshots>().clear();
             return;
         };
-        let _ = overlay.show();
-        let _ = overlay.set_focus();
+        let _ = show_overlay(&overlay);
         match result {
             Ok(Ok((image, skipped))) => {
                 let _ = handle.emit_to(OVERLAY, "screenshot-ready", &image);

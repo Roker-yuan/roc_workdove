@@ -125,15 +125,34 @@ pub async fn choose_screenshot_folder(
     Ok(Some(capture))
 }
 
-pub fn sound() {
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("/usr/bin/afplay")
-        .arg("/System/Library/Sounds/Tink.aiff")
-        .status();
-    #[cfg(target_os = "windows")]
+#[cfg(target_os = "macos")]
+pub fn sound(app: &AppHandle) {
+    use tauri::{path::BaseDirectory, Manager};
+    if let Ok(path) = app
+        .path()
+        .resolve("screenshot-shutter.wav", BaseDirectory::Resource)
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = std::process::Command::new("/usr/bin/afplay")
+                .arg(path)
+                .status();
+        });
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn sound(_: &AppHandle) {
+    use windows::{
+        core::PCSTR,
+        Win32::Media::Audio::{PlaySoundA, SND_ASYNC, SND_MEMORY, SND_NODEFAULT},
+    };
+    static SHUTTER: &[u8] = include_bytes!("../assets/screenshot-shutter.wav");
+    // PlaySound retains the buffer during asynchronous playback.
     unsafe {
-        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-            windows::Win32::UI::WindowsAndMessaging::MB_OK,
+        let _ = PlaySoundA(
+            PCSTR(SHUTTER.as_ptr()),
+            None,
+            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
         );
     }
 }
