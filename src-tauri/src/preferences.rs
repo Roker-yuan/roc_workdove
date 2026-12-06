@@ -37,6 +37,7 @@ pub struct Settings {
     pub lock_minutes: u64,
     pub clipboard_seconds: u64,
     pub backup_directory: Option<PathBuf>,
+    pub capture: crate::screenshot_settings::ScreenshotSettings,
 }
 
 impl Default for Settings {
@@ -48,6 +49,7 @@ impl Default for Settings {
             lock_minutes: 10,
             clipboard_seconds: 30,
             backup_directory: None,
+            capture: Default::default(),
         }
     }
 }

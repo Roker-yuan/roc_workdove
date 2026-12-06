@@ -3,17 +3,20 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Globe, KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Settings } from 'lucide-react';
+import { Globe, KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Scan, Settings } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
 import './style.css';
 import { VaultWorkspace, type VaultData } from './VaultWorkspace';
 import { VaultAccess } from './VaultAccess';
 import './vault.css';
 import { FloatingNotes, PinWorkspace, emptyPinBoard, type PinBoard } from './PinWorkspace';
+import { ScreenshotWorkspace, defaultCapturePreferences } from './ScreenshotWorkspace';
+import { ScreenshotOverlay } from './ScreenshotOverlay';
+import { ScreenshotFloat } from './ScreenshotFloat';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
 import './themes.css';
 
-type Tab = 'pins' | 'vault' | 'browser' | 'settings';
+type Tab = 'pins' | 'screenshots' | 'vault' | 'browser' | 'settings';
 type Status = SettingsStatus & VaultData;
 
 const desktop = '__TAURI_INTERNALS__' in window;
@@ -25,6 +28,7 @@ const empty: Status = {
 };
 const sections = [
   { tab: 'pins', text: '置顶便笺', icon: Pin },
+  { tab: 'screenshots', text: '截图', icon: Scan },
   { tab: 'vault', text: '账号保险库', icon: KeyRound },
   { tab: 'browser', text: '浏览器连接', icon: Globe },
 ] as const;
@@ -142,13 +146,15 @@ function App() {
         </button>
       </nav>
     </aside>
-    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' ? (status.unlocked ? "main vault-main" : "main vault-access-main") : tab === 'settings' ? "main settings-main" : "main"}>
+    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' ? (status.unlocked ? "main vault-main" : "main vault-access-main") : tab === 'settings' ? "main settings-main" : tab === 'screenshots' ? "main screenshot-main" : "main"}>
       {notice && <p className="notice" role="status">{notice}</p>}
       {tab === 'pins' && <PinWorkspace board={pinBoard} autoPin={status.settings.autoPin}
         toggleAutoPin={setAutoPin} openVault={() => setTab('vault')}
         shortcut={status.hotkeyAvailable ? <span className="pin-shortcut" aria-label={lookAndFeel + ' Shift V'}>
           <kbd>{lookAndFeel}</kbd><kbd>Shift</kbd><kbd>V</kbd>
         </span> : <small className="muted">快捷键已被占用</small>}/>}
+      {tab === 'screenshots' && <ScreenshotWorkspace settings={status.settings.capture ?? defaultCapturePreferences} mac={mac}
+        update={capture => setStatus(previous => ({ ...previous, settings: { ...previous.settings, capture } }))}/>}
       {tab === 'vault' && (status.unlocked
         ? <VaultWorkspace status={status} clipboardSeconds={status.settings.clipboardSeconds} update={setStatus} lock={() => perform('lock_vault')}/>
         : <VaultAccess exists={status.exists} unlock={unlock}/>)}
@@ -180,4 +186,6 @@ function FloatingWindow() {
   return <FloatingNotes board={board} lastPin={lastPin}/>;
 }
 
-createRoot(document.getElementById('root')!).render(windowLabel === 'pins' ? <FloatingWindow/> : <App/>);
+createRoot(document.getElementById('root')!).render(
+  windowLabel === 'screenshot-overlay' ? <ScreenshotOverlay mac={mac}/> : windowLabel === 'pins' ? <FloatingWindow/> : windowLabel.startsWith('screenshot-float-') ? <ScreenshotFloat/> : <App/>,
+);

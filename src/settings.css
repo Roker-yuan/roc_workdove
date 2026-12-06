@@ -1,4 +1,4 @@
-.rail nav { flex: 1; grid-template-rows: repeat(3, auto) 1fr; align-items: start; }
+.rail nav { flex: 1; grid-template-rows: repeat(4, auto) 1fr; align-items: start; }
 .rail-settings { align-self: end; }
 
 .main.settings-main { display: flex; flex-direction: column; height: 100vh; padding: 37px 0 0; }

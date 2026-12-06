@@ -29,6 +29,7 @@ pub fn view(inner: &Inner) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
         .map(|entry| json!({
             "id": entry.id, "title": entry.title, "url": entry.url(), "username": entry.username,
             "space": entry.space, "notes": entry.notes, "created": entry.created, "updated": entry.updated,
+            "passwordChangedAt": entry.password_changed_at(),
             "strength": entry.strength(),
             "history": entry.history.iter().map(|change| json!({"id":change.id,"changed":change.changed})).collect::<Vec<_>>()
         })).collect();
@@ -56,6 +57,10 @@ pub fn view(inner: &Inner) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
 pub enum Change {
     Save {
         draft: Draft,
+    },
+    Move {
+        id: Uuid,
+        space: Uuid,
     },
     Delete {
         id: Uuid,
@@ -113,6 +118,19 @@ pub(crate) fn apply(records: &mut Records, inner: &Inner, change: Change) -> Res
             let index = index(records, id, inner)?;
             let entry = records.entries.remove(index);
             records.add_trash(entry);
+        }
+        Change::Move { id, space } => {
+            let index = index(records, id, inner)?;
+            if !records.accessible(space, &inner.verified_spaces) {
+                return Err("请先解锁目标空间。".into());
+            }
+            if records.entries[index].space != space {
+                let mut entry = records.entries.remove(index);
+                entry.space = space;
+                entry.updated = now();
+                records.entries.push(entry);
+            }
+            return Ok(Some(id));
         }
         Change::SaveSpace {
             id,
@@ -387,6 +405,50 @@ pub fn vault_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_record_preserves_its_fields_and_requires_access_to_both_spaces() {
+        let mut records = Records::default();
+        let mut inner = Inner::default();
+        let public = Uuid::nil();
+        let protected = Uuid::from_u128(31);
+        records.spaces.push(Space {
+            id: protected,
+            name: "Personal".into(),
+            protected: true,
+        });
+        let mut entry = vault::entry(
+            Draft {
+                id: None,
+                title: "Demo".into(),
+                url: "https://example.test/login".into(),
+                username: "fixture".into(),
+                password: "dummy password".into(),
+                space: public,
+                notes: "test note".into(),
+            },
+            None,
+        )
+        .unwrap();
+        entry.history.push(vault::PasswordChange {
+            id: Uuid::new_v4(),
+            password: "previous dummy password".into(),
+            changed: 1,
+        });
+        let id = entry.id;
+        records.entries.push(entry.clone());
+        let move_to_protected = || Change::Move { id, space: protected };
+        assert!(apply(&mut records, &inner, move_to_protected()).is_err());
+        assert_eq!(records.entries[0].space, public);
+        inner.verified_spaces.insert(protected);
+        assert_eq!(apply(&mut records, &inner, move_to_protected()).unwrap(), Some(id));
+        entry.space = protected;
+        entry.updated = records.entries[0].updated;
+        assert_eq!(serde_json::to_value(&records.entries).unwrap(), json!([entry]));
+        inner.verified_spaces.clear();
+        assert!(apply(&mut records, &inner, Change::Move { id, space: public }).is_err());
+        assert_eq!(records.entries[0].space, protected);
+    }
 
     #[test]
     fn keeps_protected_records_hidden_and_requires_verification_for_trash() {

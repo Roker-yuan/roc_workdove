@@ -134,6 +134,15 @@ impl Entry {
     pub fn strength(&self) -> u8 {
         strength(&self.password)
     }
+
+    pub fn password_changed_at(&self) -> u64 {
+        self.history
+            .iter()
+            .map(|change| change.changed)
+            .filter(|&changed| changed > 0)
+            .max()
+            .unwrap_or(self.created)
+    }
 }
 
 pub fn strength(password: &str) -> u8 {
@@ -493,10 +502,15 @@ mod tests {
         .unwrap();
         let edited = entry(input("", original.url()), Some(&original)).unwrap();
         assert!(edited.history.is_empty());
+        assert_eq!(edited.password_changed_at(), original.created);
         assert_eq!(edited.origin, "https://example.test");
         assert_eq!(edited.url(), original.url());
-        let updated = entry(input("new", original.url()), Some(&edited)).unwrap();
+        let mut updated = entry(input("new", original.url()), Some(&edited)).unwrap();
         assert_eq!(updated.history[0].password, "old");
+        assert_eq!(updated.password_changed_at(), updated.history[0].changed);
+        updated.updated += 60;
+        let edited_again = entry(input("new", original.url()), Some(&updated)).unwrap();
+        assert_eq!(edited_again.password_changed_at(), updated.history[0].changed);
         let local = entry(input("demo", "http://localhost:3000/login"), None).unwrap();
         assert!(local.origin.is_empty());
         assert_eq!(local.url(), "http://localhost:3000/login");

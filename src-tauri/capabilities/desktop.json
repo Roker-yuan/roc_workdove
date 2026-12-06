@@ -1,6 +1,6 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "windows": ["main", "pins"],
+  "windows": ["main", "pins", "screenshot-overlay"],
   "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
 }

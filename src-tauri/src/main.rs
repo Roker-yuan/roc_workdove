@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod screenshots;
+mod screenshot_ocr;
+mod screenshot_settings;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod screenshot_capture;
 mod pin_window;
 mod pins;
 mod preferences;
@@ -357,12 +362,20 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
+        .manage(screenshots::Screenshots::default())
+        .manage(screenshot_capture::Scrolling::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        let _ = pin(app, pins::read());
+                .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
                     }
+                    let capture = app.state::<Desktop>().state.lock().unwrap().settings.capture.shortcut.clone();
+                    if screenshot_capture::shortcut(&capture).is_ok_and(|key| *shortcut == key) {
+                        screenshot_capture::launch(app);
+                        return;
+                    }
+                    let _ = pin(app, pins::read());
                 })
                 .build(),
         )
@@ -393,6 +406,9 @@ fn main() {
                     Code::KeyV,
                 ))
                 .is_ok();
+            if let Ok(key) = screenshot_capture::shortcut(&settings.capture.shortcut) {
+                let _ = app.global_shortcut().register(key);
+            }
             app.manage(Desktop {
                 data: data.clone(),
                 state: Mutex::new(Inner {
@@ -434,9 +450,11 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "打开 WorkDove", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "置顶剪贴板", true, None::<&str>)?;
             let show_notes = MenuItem::with_id(app, "show-pins", "显示便笺", true, None::<&str>)?;
+            let start_capture = MenuItem::with_id(app, "start-capture", "桌面截图", true, None::<&str>)?;
+            let stop_capture = MenuItem::with_id(app, "stop-capture", "结束滚动截图", true, None::<&str>)?;
             let lock_item = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "退出 WorkDove", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pin_item, &show_notes, &lock_item, &exit])?;
+            let menu = Menu::with_items(app, &[&open, &pin_item, &show_notes, &start_capture, &stop_capture, &lock_item, &exit])?;
             TrayIconBuilder::new()
                 .icon(if cfg!(target_os = "macos") {
                     Image::from_bytes(include_bytes!("../icons/tray.png"))?
@@ -453,6 +471,8 @@ fn main() {
                     "show-pins" => {
                         let _ = show_pins(app);
                     }
+                    "start-capture" => screenshot_capture::launch(app),
+                    "stop-capture" => { screenshot_capture::stop_scroll(app); }
                     "lock" => lock(app),
                     "quit" => app.exit(0),
                     _ => {}
@@ -462,6 +482,18 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == screenshot_capture::OVERLAY {
+                if matches!(event, WindowEvent::Destroyed) {
+                    screenshot_capture::clear_overlay(window.app_handle());
+                }
+                return;
+            }
+            if window.label().starts_with(screenshots::FLOAT_PREFIX) {
+                if matches!(event, WindowEvent::Destroyed) {
+                    window.state::<screenshots::Screenshots>().remove_float(window.label());
+                }
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if window.label() == "main" {
@@ -477,6 +509,23 @@ fn main() {
             pins::pin_board,
             pin_clipboard,
             open_pins,
+            screenshots::read_screenshot_clipboard,
+            screenshots::output_screenshot,
+            screenshots::original_screenshot,
+            screenshots::apply_screenshot,
+            screenshots::recognize_screenshot,
+            screenshots::copy_screenshot_text,
+            screenshots::pin_screenshot,
+            screenshots::floating_screenshot,
+            screenshots::copy_floating_screenshot,
+            screenshot_capture::close_desktop_screenshot,
+            screenshot_capture::screenshot_overlay_state,
+            screenshot_settings::set_screenshot_preference,
+            screenshot_settings::choose_screenshot_folder,
+            screenshot_capture::begin_scroll_screenshot,
+            screenshot_capture::crop_screenshot_region,
+            screenshot_capture::list_screenshot_windows,
+            screenshot_capture::capture_screenshot_windows,
             open_pin_vault,
             hide_pins,
             drag_pins,

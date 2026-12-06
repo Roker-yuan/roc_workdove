@@ -1,19 +1,20 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronRight, Copy, ExternalLink, Eye, EyeOff, Folder, History,
-  KeyRound, LockKeyhole, Pencil, Plus, Search, Share2, SlidersHorizontal, Trash2, WandSparkles, X,
+  FolderInput, KeyRound, LockKeyhole, Pencil, Plus, Search, Share2, SlidersHorizontal, Trash2, WandSparkles, X,
 } from 'lucide-react';
 import { VaultTransfer } from './VaultTransfer';
 
 export type Space = { id: string; name: string; protected: boolean; locked: boolean; count: number };
 type HistoryItem = { id: string; changed: number };
-type Entry = { id: string; title: string; url: string; username: string; space: string; notes: string; created: number; updated: number; strength: number; history: HistoryItem[] };
+type Entry = { id: string; title: string; url: string; username: string; space: string; notes: string; created: number; updated: number; passwordChangedAt: number; strength: number; history: HistoryItem[] };
 type TrashItem = { id: string; title: string; deleted: number; space: string };
 export type VaultData = { entries: Entry[]; spaces: Space[]; trash: TrashItem[]; trashVerified: boolean };
 type Draft = { id?: string; title: string; url: string; username: string; password: string; space: string; notes: string };
 type Action =
   | { type: 'save'; draft: Draft }
+  | { type: 'move'; id: string; space: string }
   | { type: 'save_space'; id?: string; name: string; protected: boolean }
   | { type: 'reorder_space'; id: string; up: boolean }
   | { type: 'delete' | 'delete_space' | 'restore' | 'purge'; id: string };
@@ -32,6 +33,8 @@ const levelNames = ['偏弱', '中等', '高强度', '极高'];
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 const formatDate = (seconds: number) => seconds ? dateFormat.format(seconds * 1000) : '—';
 const errorText = (error: unknown) => typeof error === 'string' ? error : '操作失败，请重试。';
+
+type RecordDrag = { pointer: number; id: string; x: number; y: number; active: boolean; cancelled?: boolean };
 
 function passwordStrength(password: string) {
   const length = [...password].length;
@@ -67,6 +70,10 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
   const [trash, showTrash] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
   const [notice, setNotice] = useState('');
+  const [drag, setDrag] = useState<{ id: string; target?: string }>();
+  const pointerDrag = useRef<RecordDrag>(undefined);
+  const draggedClick = useRef<string>(undefined);
+  const moving = useRef(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -88,6 +95,12 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
 
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && pointerDrag.current?.active && !pointerDrag.current.cancelled) {
+        pointerDrag.current.cancelled = true;
+        setDrag(undefined);
+        event.preventDefault();
+        return;
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog && searchRef.current) {
         event.preventDefault();
         searchRef.current.focus();
@@ -117,6 +130,54 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
     setNotice('记录已保存');
   }
 
+  async function moveRecord(id: string, target: Space) {
+    if (moving.current) return;
+    moving.current = true;
+    try {
+      await manage({ type: 'move', id, space: target.id });
+      if (!mounted.current) return;
+      selectSpace(target.id);
+      setStrength('all');
+      setEntryId(id);
+      setNotice('记录已移至「' + target.name + '」');
+    } finally {
+      moving.current = false;
+    }
+  }
+
+  function dropTarget(event: PointerEvent<HTMLButtonElement>, entry: Entry) {
+    const id = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-vault-space]')?.dataset.vaultSpace;
+    return status.spaces.find(item => item.id === id && item.id !== entry.space && !item.locked);
+  }
+
+  function startDrag(event: PointerEvent<HTMLButtonElement>, entry: Entry) {
+    if (!event.isPrimary || event.button !== 0) return;
+    draggedClick.current = undefined;
+    if (moving.current || !status.spaces.some(item => item.id !== entry.space && !item.locked)) return;
+    pointerDrag.current = { pointer: event.pointerId, id: entry.id, x: event.clientX, y: event.clientY, active: false };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  function trackDrag(event: PointerEvent<HTMLButtonElement>, entry: Entry) {
+    const gesture = pointerDrag.current;
+    if (!gesture || gesture.pointer !== event.pointerId || gesture.cancelled) return;
+    if (!gesture.active && Math.hypot(event.clientX - gesture.x, event.clientY - gesture.y) < 6) return;
+    gesture.active = true;
+    const target = dropTarget(event, entry)?.id;
+    setDrag(previous => previous?.id === entry.id && previous?.target === target ? previous : { id: entry.id, target });
+  }
+
+  function endDrag(event: PointerEvent<HTMLButtonElement>, entry: Entry, drop: boolean) {
+    const gesture = pointerDrag.current;
+    if (!gesture || gesture.pointer !== event.pointerId) return;
+    pointerDrag.current = undefined;
+    if (gesture.active) draggedClick.current = gesture.id;
+    setDrag(undefined);
+    if (!drop || !gesture.active || gesture.cancelled) return;
+    const target = dropTarget(event, entry);
+    if (target) void moveRecord(entry.id, target).catch(error => setNotice(errorText(error)));
+  }
+
   function removeSpace() {
     if (!space || space.id === PUBLIC) return;
     const confirm: Dialog = {
@@ -127,11 +188,14 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
     setDialog(status.trashVerified ? confirm : { kind: 'verify', next: confirm });
   }
 
-  return <section className="vault-workspace" aria-label="保险库管理">
+  return <section className="vault-workspace" aria-label="保险库管理" data-dragging={drag ? '' : undefined} data-drop-ready={drag?.target ? '' : undefined}>
     <aside className="vault-spaces">
       <header><h2>空间</h2><Icon label="新建空间" onClick={() => setDialog({ kind: 'space' })}><Plus size={17}/></Icon></header>
       <nav aria-label="保险库空间">
-        {status.spaces.map(item => <button key={item.id} className="space-row" aria-pressed={!trash && item.id === space?.id} onClick={() => selectSpace(item.id)}>
+        {status.spaces.map(item => <button key={item.id} className="space-row" data-vault-space={item.id}
+          data-drop-target={drag?.target === item.id ? '' : undefined}
+          data-drop-eligible={drag && item.id !== space?.id && !item.locked ? '' : undefined}
+          aria-pressed={!trash && item.id === space?.id} onClick={() => selectSpace(item.id)}>
           {item.locked ? <LockKeyhole size={16}/> : <Folder size={16}/>}
           <span>{item.name}</span><small>{item.count}</small>
         </button>)}
@@ -172,11 +236,20 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
             <label>强度<select value={strength} onChange={event => setStrength(event.target.value)}><option value="all">全部</option>{levelNames.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}</select></label>
           </div>}
         </header>
-        <div className="vault-records">
+        <div className="vault-records" data-can-drag={status.spaces.some(item => item.id !== space?.id && !item.locked) ? '' : undefined}>
           {space?.locked ? <p className="vault-empty"><LockKeyhole size={18}/>空间已锁定</p>
             : !entries.length ? <p className="vault-empty">{query || strength !== 'all' ? '没有符合条件的记录。' : '这个空间还没有记录。'}</p>
-            : entries.map(entry => <button key={entry.id} className="vault-record" aria-pressed={selected?.id === entry.id} onClick={() => setEntryId(entry.id)}>
-              <Monogram title={entry.title}/><span><strong>{entry.title}</strong><small>{entry.url || entry.username}</small></span><ChevronRight size={15}/>
+            : entries.map(entry => <button key={entry.id} className="vault-record" aria-pressed={selected?.id === entry.id} data-drag-source={drag?.id === entry.id ? '' : undefined}
+              onPointerDown={event => startDrag(event, entry)} onPointerMove={event => trackDrag(event, entry)}
+              onPointerUp={event => endDrag(event, entry, true)} onPointerCancel={event => endDrag(event, entry, false)}
+              onLostPointerCapture={event => endDrag(event, entry, false)} onClick={event => {
+                if (event.detail && draggedClick.current === entry.id) {
+                  draggedClick.current = undefined;
+                  return;
+                }
+                setEntryId(entry.id);
+              }}>
+              <Monogram entry={entry}/><span><strong>{entry.title}</strong><small>{entry.url || entry.username}</small></span><ChevronRight size={15}/>
             </button>)}
         </div>
         <footer>{entries.length} 条记录</footer>
@@ -234,9 +307,10 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
       setNotice('记录已复制，' + clipboardSeconds + ' 秒后清理。');
     }}><p className="muted">将复制「{dialog.entry.title}」的网址、用户名和明文密码。</p></FormDialog>}
     {dialog?.kind === 'move' && <FormDialog title="移动记录" submitLabel="移动" close={() => setDialog(undefined)} submit={async form => {
-      const target = String(new FormData(form).get('space'));
-      await saveRecord({ ...dialog.entry, space: target, password: '' });
-      setNotice('记录已移动');
+      const targetId = new FormData(form).get('space');
+      const target = status.spaces.find(item => item.id === targetId && !item.locked && item.id !== dialog.entry.space);
+      if (!target) throw '请选择已解锁的目标空间。';
+      await moveRecord(dialog.entry.id, target);
     }}>
       <label>目标空间<select name="space" required defaultValue=""><option value="" disabled>请选择空间</option>
         {status.spaces.filter(item => item.id !== dialog.entry.space).map(item =>
@@ -251,15 +325,54 @@ function Icon({ label, onClick, children, disabled, expanded, primary }: { label
     disabled={disabled} aria-expanded={expanded} onClick={onClick}>{children}</button>;
 }
 
-function Monogram({ title }: { title: string }) {
-  const char = Array.from(title.trim())[0] ?? '·';
-  const palette = ['lake', 'sage', 'violet', 'amber', 'coral'];
-  return <span aria-hidden="true" className={'vault-monogram ' + palette[(char.codePointAt(0) ?? 0) % palette.length]}>{char.toLocaleUpperCase()}</span>;
+function Monogram({ entry }: { entry: Entry }) {
+  const char = Array.from(entry.title.trim())[0] ?? '·';
+  const palette = ['lake', 'mint', 'violet', 'amber', 'coral', 'pink', 'lime'];
+  const hash = Array.from(entry.id).reduce((value, character) => (Math.imul(value, 31) + character.charCodeAt(0)) >>> 0, 0);
+  return <span aria-hidden="true" className={'vault-monogram ' + palette[hash % palette.length]}>{char.toLocaleUpperCase()}</span>;
 }
 
 function Strength({ level }: { level: number }) {
   return <span className={'vault-strength level-' + level}>{[1, 2, 3, 4].map(part => <i key={part} className={part <= level ? 'filled' : ''}/>)}
     <span>{levelNames[level - 1]}</span></span>;
+}
+
+const passwordAgeLimit = 90;
+const millisecondsPerDay = 86_400_000;
+
+function PasswordAge({ changedAt }: { changedAt: number }) {
+  const [now, setNow] = useState(Date.now);
+  const date = new Date(changedAt * 1000);
+  const known = changedAt > 0 && Number.isFinite(date.getTime());
+  useEffect(() => {
+    if (!known) return;
+    const refresh = () => setNow(Date.now());
+    const timer = window.setInterval(refresh, 60_000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, [known]);
+  const elapsed = Math.max(0, (now - date.getTime()) / millisecondsPerDay);
+  const scale = Math.min(elapsed, passwordAgeLimit);
+  const days = Math.floor(elapsed);
+
+  return <div className="vault-password-age">
+    <dt>变更时间</dt>
+    {known ? <dd>
+      <div className="password-age-caption">
+        <time dateTime={date.toISOString()}>{formatDate(changedAt)}</time>
+        <span>已过 {days} 天</span>
+      </div>
+      <div className="password-age-track" role="meter" aria-label="密码使用时长"
+        aria-valuemin={0} aria-valuemax={passwordAgeLimit} aria-valuenow={Math.min(days, passwordAgeLimit)}
+        aria-valuetext={`已过 ${days} 天，${passwordAgeLimit} 天满格`}>
+        <span className="password-age-fill" aria-hidden="true" style={{ clipPath: `inset(0 ${(1 - scale / passwordAgeLimit) * 100}% 0 0 round 5px)` }}/>
+      </div>
+      <div className="password-age-scale" aria-hidden="true"><span>0 天</span><span>{passwordAgeLimit} 天</span></div>
+    </dd> : <dd className="muted">暂无变更时间</dd>}
+  </div>;
 }
 
 function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeconds }: { entry: Entry; space: Space; edit: () => void; move?: () => void; share: () => void; remove: () => void; notice: (text: string) => void; clipboardSeconds: number }) {
@@ -301,12 +414,12 @@ function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeco
   }
 
   return <section className="vault-detail">
-    <header className="vault-detail-heading"><Monogram title={entry.title}/><div><h2>{entry.title}</h2>
+    <header className="vault-detail-heading"><Monogram entry={entry}/><div><h2>{entry.title}</h2>
       <span className="vault-space-tag">{space.protected && <LockKeyhole size={12}/>} {space.name}</span></div></header>
     <div className="vault-detail-actions">
       <button className="primary" disabled={!entry.url} onClick={() => void field('open')}><ExternalLink size={15}/>打开网站</button>
       <button className="secondary" onClick={edit}><Pencil size={15}/>编辑记录</button>
-      {move && <button className="secondary" onClick={move}>移动</button>}
+      {move && <button className="secondary" onClick={move}><FolderInput size={15}/>移动</button>}
       <Icon label="复制整条记录" onClick={share}><Share2 size={15}/></Icon>
       <Icon label="删除记录" onClick={remove}><Trash2 size={15}/></Icon>
     </div>
@@ -317,6 +430,7 @@ function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeco
         <span className="secret-actions"><Icon label={shown?.key === 'current' ? '隐藏密码' : '显示密码'} onClick={() => void field('reveal')}>{shown?.key === 'current' ? <EyeOff size={15}/> : <Eye size={15}/>}</Icon>
         <Icon label="复制密码" onClick={() => void field('copy_password')}><Copy size={15}/></Icon></span></div>
       <div><dt>密码强度</dt><dd><Strength level={entry.strength}/></dd></div>
+      <PasswordAge changedAt={entry.passwordChangedAt}/>
       <div className="vault-notes"><dt>备注</dt><dd>{entry.notes || '—'}</dd></div>
     </dl>
     <div className="vault-dates"><span>更新时间 {formatDate(entry.updated)}</span><span>创建时间 {formatDate(entry.created)}</span></div>

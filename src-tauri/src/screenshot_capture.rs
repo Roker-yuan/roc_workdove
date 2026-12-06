@@ -1,0 +1,447 @@
+use crate::{
+    from,
+    screenshots::{commit, desktop_preview, stitch, Preview, Screenshots, MAX_PIXELS},
+    vault::Result,
+};
+use image::{imageops, RgbaImage};
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+    time::{Duration, Instant},
+};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_dialog::DialogExt;
+use xcap::{Monitor, Window};
+
+#[derive(Default)]
+pub struct Scrolling {
+    stop: AtomicBool,
+    active: AtomicBool,
+    snapshot: Mutex<Option<(u32, RgbaImage)>>,
+    opening: AtomicBool,
+}
+
+pub const OVERLAY: &str = "screenshot-overlay";
+
+pub fn shortcut(key: &str) -> Result<tauri_plugin_global_shortcut::Shortcut> {
+    key.parse().map_err(|_| "请选择有效的截图快捷键。".into())
+}
+
+pub async fn open_overlay(app: &AppHandle) -> Result<()> {
+    if stop_scroll(app) {
+        return Ok(());
+    }
+    let state = app.state::<Scrolling>();
+    if app.get_webview_window(OVERLAY).is_some() || state.opening.swap(true, Ordering::AcqRel) {
+        return Ok(());
+    }
+    let result = prepare_overlay(app).await;
+    if result.is_err() {
+        state.snapshot.lock().unwrap().take();
+    }
+    state.opening.store(false, Ordering::Release);
+    result
+}
+
+async fn prepare_overlay(app: &AppHandle) -> Result<()> {
+    let display = app
+        .cursor_position()
+        .ok()
+        .and_then(|cursor| app.monitor_from_point(cursor.x, cursor.y).ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or("找不到显示器。")?;
+    let position = *display.position();
+    let size = *display.size();
+    let scale = display.scale_factor();
+    let app_for_capture = app.clone();
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        if !screen_capture_allowed() {
+            return Err("请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 WorkDove，再重试截图。".to_string());
+        }
+        let monitors = Monitor::all().map_err(|_| "无法读取显示器。")?;
+        let same_display = |monitor: &&Monitor| {
+            let expected = if cfg!(target_os = "macos") { scale } else { 1.0 };
+            let (Ok(x), Ok(y), Ok(width), Ok(height)) = (monitor.x(), monitor.y(), monitor.width(), monitor.height()) else { return false; };
+            let near = |a: f64, b: f64| (a - b).abs() < 4.0;
+            near(f64::from(width) * expected, f64::from(size.width)) &&
+                near(f64::from(height) * expected, f64::from(size.height)) &&
+                (near(f64::from(x) * expected, f64::from(position.x)) || near(f64::from(x), f64::from(position.x))) &&
+                (near(f64::from(y) * expected, f64::from(position.y)) || near(f64::from(y), f64::from(position.y)))
+        };
+        // If display coordinates differ across graphics APIs, keep capture and overlay on the primary display.
+        let matching = monitors.iter().find(same_display);
+        let monitor = matching.or_else(|| monitors.iter().find(|entry| entry.is_primary().unwrap_or(false)))
+            .ok_or("找不到显示器。")?;
+        let id = monitor.id().map_err(|_| "无法识别显示器。")?;
+        let picture = monitor.capture_image().map_err(|_| "无法读取屏幕，请检查截图权限。")?;
+        *app_for_capture.state::<Scrolling>().snapshot.lock().unwrap() = Some((id, picture));
+        Ok::<bool, String>(matching.is_some())
+    }).await.map_err(|_| "无法准备桌面截图。")??;
+    let target = if snapshot {
+        display
+    } else {
+        app.primary_monitor()
+            .ok()
+            .flatten()
+            .ok_or("找不到主显示器。")?
+    };
+    let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("index.html".into()))
+        .title("WorkDove · 桌面截图")
+        .decorations(false)
+        .shadow(false)
+        .always_on_top(true)
+        .resizable(false)
+        .skip_taskbar(true)
+        .visible(false)
+        .visible_on_all_workspaces(true)
+        .accept_first_mouse(true)
+        .build()
+        .map_err(|_| "无法打开截图覆盖层。")?;
+    let shown = (|| -> tauri::Result<()> {
+        overlay.set_position(*target.position())?;
+        overlay.set_size(*target.size())?;
+        overlay.show()?;
+        overlay.set_focus()
+    })();
+    if shown.is_err() {
+        let _ = overlay.destroy();
+        return Err("无法显示截图覆盖层。".into());
+    }
+    Ok(())
+}
+
+pub fn launch(app: &AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(error) = open_overlay(&app).await {
+            app.dialog()
+                .message(error)
+                .title("WorkDove · 桌面截图")
+                .show(|_| {});
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn screen_capture_allowed() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() }
+}
+
+#[tauri::command]
+pub fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
+    from(&window, OVERLAY)?;
+    window.destroy().map_err(|_| "无法关闭截图。".into())
+}
+
+pub fn clear_overlay(app: &AppHandle) {
+    stop_scroll(app);
+    app.state::<Scrolling>().snapshot.lock().unwrap().take();
+    app.state::<Screenshots>().clear();
+}
+
+pub fn stop_scroll(app: &AppHandle) -> bool {
+    let state = app.state::<Scrolling>();
+    if state.active.load(Ordering::Acquire) {
+        state.stop.store(true, Ordering::Release);
+        true
+    } else {
+        false
+    }
+}
+
+#[derive(Serialize)]
+pub struct ScreenPreview {
+    monitor: u32,
+    preview: Preview,
+    #[serde(rename = "copyFeedback")]
+    copy_feedback: bool,
+    shortcut: String,
+}
+
+#[tauri::command]
+pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPreview> {
+    from(&window, OVERLAY)?;
+    let app = window.app_handle().clone();
+    let settings = app
+        .state::<crate::Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<Scrolling>();
+        let snapshot = state.snapshot.lock().unwrap();
+        let (id, image) = snapshot.as_ref().ok_or("桌面截图已关闭。")?;
+        Ok(ScreenPreview {
+            monitor: *id,
+            preview: desktop_preview(image)?,
+            copy_feedback: settings.copy_feedback,
+            shortcut: settings.shortcut,
+        })
+    })
+    .await
+    .map_err(|_| "无法读取桌面截图。")?
+}
+
+#[derive(Deserialize)]
+pub struct Selection {
+    monitor: u32,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+}
+
+impl Selection {
+    fn region(&self, width: u32, height: u32) -> Result<[u32; 4]> {
+        if [self.left, self.top, self.right, self.bottom]
+            .into_iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(&value))
+        {
+            return Err("选区必须在显示器范围内。".into());
+        }
+        let x = (self.left * f64::from(width)).round() as u32;
+        let y = (self.top * f64::from(height)).round() as u32;
+        let w = ((self.right * f64::from(width)).round() as u32).saturating_sub(x);
+        let h = ((self.bottom * f64::from(height)).round() as u32).saturating_sub(y);
+        if w == 0 || h == 0 {
+            return Err("请框选截图范围。".into());
+        }
+        Ok([x, y, w, h])
+    }
+}
+
+#[tauri::command]
+pub async fn begin_scroll_screenshot(
+    window: WebviewWindow,
+    app: AppHandle,
+    selection: Selection,
+) -> Result<()> {
+    from(&window, OVERLAY)?;
+    let state = app.state::<Scrolling>();
+    if state
+        .active
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("已有滚动截图正在采集。".into());
+    }
+    state.stop.store(false, Ordering::Release);
+    if window.hide().is_err() {
+        state.active.store(false, Ordering::Release);
+        return Err("无法隐藏截图窗口。".into());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let worker = handle.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            let controls = worker.state::<Scrolling>();
+            let screenshots = worker.state::<Screenshots>();
+            let _busy = screenshots.start()?;
+            let monitor = Monitor::all()
+                .map_err(|_| "无法读取显示器。")?
+                .into_iter()
+                .find(|monitor| monitor.id().ok() == Some(selection.monitor))
+                .ok_or("选中的显示器已断开。")?;
+            let width = monitor.width().map_err(|_| "无法读取显示器宽度。")?;
+            let height = monitor.height().map_err(|_| "无法读取显示器高度。")?;
+            let [x, y, w, h] = selection.region(width, height)?;
+            if w < 32 || h < 64 {
+                return Err("请框选更大的滚动区域。".into());
+            }
+            let read = || {
+                monitor
+                    .capture_region(x, y, w, h)
+                    .map_err(|_| "无法读取滚动区域，请检查截图权限。")
+            };
+            std::thread::sleep(Duration::from_millis(500));
+            let mut last = read()?;
+            let mut joined = last.clone();
+            let started = Instant::now();
+            let mut frames = 1;
+            let mut skipped = false;
+            while !controls.stop.load(Ordering::Acquire)
+                && started.elapsed() < Duration::from_secs(120)
+            {
+                std::thread::sleep(Duration::from_millis(220));
+                if controls.stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let next = match read() {
+                    Ok(next) => next,
+                    Err(_) => {
+                        skipped = true;
+                        break;
+                    }
+                };
+                if last == next {
+                    continue;
+                }
+                match stitch(&joined, &last, &next) {
+                    Ok(result) => {
+                        joined = result;
+                        last = next;
+                        frames += 1;
+                        skipped = false;
+                    }
+                    Err(_) => skipped = true,
+                }
+            }
+            let result = crate::screenshots::commit_long(&screenshots, joined, frames)?;
+            Ok::<_, String>((result, skipped))
+        })
+        .await;
+        handle
+            .state::<Scrolling>()
+            .active
+            .store(false, Ordering::Release);
+        let Some(overlay) = handle.get_webview_window(OVERLAY) else {
+            handle.state::<Screenshots>().clear();
+            return;
+        };
+        let _ = overlay.show();
+        let _ = overlay.set_focus();
+        match result {
+            Ok(Ok((image, skipped))) => {
+                let _ = handle.emit_to(OVERLAY, "screenshot-ready", &image);
+                if skipped {
+                    let _ = handle.emit_to(
+                        OVERLAY,
+                        "screenshot-error",
+                        "末段未能可靠对齐。已保留成功拼接的内容。",
+                    );
+                }
+            }
+            Ok(Err(message)) => {
+                let _ = handle.emit_to(OVERLAY, "screenshot-error", message);
+            }
+            Err(_) => {
+                let _ = handle.emit_to(OVERLAY, "screenshot-error", "滚动截图中断。");
+            }
+        }
+    });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn crop_screenshot_region(
+    window: WebviewWindow,
+    app: AppHandle,
+    selection: Selection,
+) -> Result<Preview> {
+    from(&window, OVERLAY)?;
+    let state = app.state::<Screenshots>();
+    let _busy = state.start()?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = handle.state::<Scrolling>();
+        let snapshot = capture.snapshot.lock().unwrap();
+        let (monitor, image) = snapshot.as_ref().ok_or("请重新获取屏幕预览。")?;
+        if *monitor != selection.monitor {
+            return Err("显示器已变更，请重新选择。".into());
+        }
+        let [x, y, width, height] = selection.region(image.width(), image.height())?;
+        let frame = imageops::crop_imm(image, x, y, width, height).to_image();
+        let result = commit(&handle.state::<Screenshots>(), frame, false)?;
+        Ok(result)
+    })
+    .await
+    .map_err(|_| "无法截取选区。")?
+}
+
+#[derive(Serialize)]
+pub struct WindowChoice {
+    id: u32,
+    app: String,
+    title: String,
+}
+
+fn available_windows() -> Result<Vec<Window>> {
+    let windows = Window::all().map_err(|_| "无法读取系统窗口。")?;
+    Ok(windows
+        .into_iter()
+        .filter(|window| {
+            window.pid().ok() != Some(std::process::id())
+                && !window.is_minimized().unwrap_or(true)
+                && window.title().is_ok_and(|title| !title.trim().is_empty())
+        })
+        .take(100)
+        .collect())
+}
+
+#[tauri::command]
+pub async fn list_screenshot_windows(window: WebviewWindow) -> Result<Vec<WindowChoice>> {
+    from(&window, OVERLAY)?;
+    tauri::async_runtime::spawn_blocking(|| {
+        Ok(available_windows()?
+            .iter()
+            .filter_map(|window| {
+                Some(WindowChoice {
+                    id: window.id().ok()?,
+                    app: window.app_name().unwrap_or_default(),
+                    title: window.title().ok()?,
+                })
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| "无法读取系统窗口。")?
+}
+
+#[tauri::command]
+pub async fn capture_screenshot_windows(
+    window: WebviewWindow,
+    app: AppHandle,
+    ids: Vec<u32>,
+) -> Result<Preview> {
+    from(&window, OVERLAY)?;
+    if ids.is_empty() || ids.len() > 8 {
+        return Err("请选择 1 至 8 个窗口。".into());
+    }
+    let state = app.state::<Screenshots>();
+    let _busy = state.start()?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let windows = available_windows()?;
+        let mut images = Vec::new();
+        let mut width = 0;
+        let mut height = 0u32;
+        for id in ids {
+            let source = windows
+                .iter()
+                .find(|item| item.id().ok() == Some(id))
+                .ok_or("选中的窗口已关闭。")?;
+            let image = source
+                .capture_image()
+                .map_err(|_| "无法截取选中的窗口，请检查截图权限。")?;
+            width = width.max(image.width());
+            height = height
+                .checked_add(image.height())
+                .ok_or("窗口合图尺寸过大。")?;
+            if u64::from(width) * u64::from(height) > MAX_PIXELS {
+                return Err("窗口合图尺寸过大，请减少所选窗口。".into());
+            }
+            images.push(image);
+        }
+        let mut joined = RgbaImage::new(width, height);
+        let mut offset = 0;
+        for image in images {
+            imageops::replace(&mut joined, &image, 0, offset);
+            offset += i64::from(image.height());
+        }
+        commit(&handle.state::<Screenshots>(), joined, false)
+    })
+    .await
+    .map_err(|_| "窗口截图时发生错误。")?
+}

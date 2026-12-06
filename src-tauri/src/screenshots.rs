@@ -1,0 +1,515 @@
+use crate::{
+    from,
+    screenshot_capture::OVERLAY,
+    screenshot_settings::{self, Format},
+    vault::Result,
+    Desktop,
+};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use clipboard_rs::{
+    common::{RustImage, RustImageData},
+    Clipboard, ClipboardContext,
+};
+use image::{
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    imageops, DynamicImage, ExtendedColorType, ImageEncoder, RgbaImage,
+};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    io::Cursor,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
+
+pub(crate) const MAX_PIXELS: u64 = 48_000_000;
+
+#[derive(Clone, Default)]
+struct Session {
+    image: Option<Arc<RgbaImage>>,
+    last_frame: Option<Arc<RgbaImage>>,
+    frames: usize,
+}
+
+#[derive(Default)]
+pub struct Screenshots {
+    session: Mutex<Session>,
+    busy: AtomicBool,
+    floats: Mutex<HashMap<String, Arc<RgbaImage>>>,
+}
+
+pub(crate) struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl Screenshots {
+    pub(crate) fn start(&self) -> Result<Busy<'_>> {
+        self.busy
+            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| "截图操作尚未结束。")?;
+        Ok(Busy(&self.busy))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    width: u32,
+    height: u32,
+    frames: usize,
+    url: String,
+}
+
+fn encode(image: &RgbaImage) -> Result<Vec<u8>> {
+    let mut output = Cursor::new(Vec::new());
+    PngEncoder::new(&mut output)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            ExtendedColorType::Rgba8,
+        )
+        .map_err(|_| "无法编码截图。")?;
+    Ok(output.into_inner())
+}
+
+fn png_data_url(image: &RgbaImage) -> Result<String> {
+    Ok(format!(
+        "data:image/png;base64,{}",
+        STANDARD.encode(encode(image)?)
+    ))
+}
+
+pub(crate) fn desktop_preview(picture: &RgbaImage) -> Result<Preview> {
+    Ok(Preview {
+        width: picture.width(),
+        height: picture.height(),
+        frames: 0,
+        url: png_data_url(picture)?,
+    })
+}
+
+pub(crate) fn preview(picture: &RgbaImage, frames: usize) -> Result<Preview> {
+    let (width, height) = picture.dimensions();
+    let scale = (1440.0 / f64::from(width)).min(2200.0 / f64::from(height));
+    let scaled = (scale < 1.0).then(|| {
+        imageops::thumbnail(
+            picture,
+            (f64::from(width) * scale).round().max(1.0) as u32,
+            (f64::from(height) * scale).round().max(1.0) as u32,
+        )
+    });
+    Ok(Preview {
+        width,
+        height,
+        frames,
+        url: png_data_url(scaled.as_ref().unwrap_or(picture))?,
+    })
+}
+
+pub(crate) fn commit(state: &Screenshots, frame: RgbaImage, append: bool) -> Result<Preview> {
+    let frame = Arc::new(frame);
+    if frame.width() == 0
+        || frame.height() == 0
+        || frame.width() > 16_384
+        || frame.height() > 16_384
+        || u64::from(frame.width()) * u64::from(frame.height()) > MAX_PIXELS
+    {
+        return Err("截图尺寸超出支持范围。".into());
+    }
+    let old = state.session.lock().unwrap().clone();
+    let next = if append {
+        match (&old.image, &old.last_frame) {
+            (Some(image), Some(last)) => Session {
+                image: Some(Arc::new(stitch(image, last, &frame)?)),
+                last_frame: Some(frame),
+                frames: old.frames + 1,
+            },
+            _ => Session {
+                image: Some(frame.clone()),
+                last_frame: Some(frame),
+                frames: 1,
+            },
+        }
+    } else {
+        Session {
+            image: Some(frame),
+            ..Session::default()
+        }
+    };
+    let display = preview(next.image.as_ref().unwrap(), next.frames)?;
+    *state.session.lock().unwrap() = next;
+    Ok(display)
+}
+
+// Match row fingerprints within the shared viewport, then copy only newly exposed rows.
+pub(crate) fn stitch(
+    image: &RgbaImage,
+    previous: &RgbaImage,
+    next: &RgbaImage,
+) -> Result<RgbaImage> {
+    if previous.dimensions() != next.dimensions() || next.height() < 32 {
+        return Err("请保持每段截图的选区大小一致。".into());
+    }
+    let rows = |picture: &RgbaImage| {
+        (0..picture.height())
+            .map(|y| {
+                (0..picture.width())
+                    .step_by(1 + picture.width() as usize / 48)
+                    .fold(0xcbf29ce484222325u64, |hash, x| {
+                        (hash ^ u64::from(u32::from_le_bytes(picture.get_pixel(x, y).0)))
+                            .wrapping_mul(0x100000001b3)
+                    })
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = rows(previous);
+    let after = rows(next);
+    if before == after {
+        return Err("没有检测到滚动后的新内容。".into());
+    }
+    let mut changes = vec![0];
+    for pair in after.windows(2) {
+        changes.push(changes.last().copied().unwrap_or_default() + usize::from(pair[0] != pair[1]));
+    }
+    let mut candidates = (8..=after.len() - 24).filter(|&shift| {
+        let shared = after.len() - shift;
+        if changes[shared - 1] < 3 {
+            return false;
+        }
+        let misses = before[shift..].iter().zip(&after).filter(|(a, b)| a != b);
+        misses.take(shared * 6 / 100 + 1).count() <= shared * 6 / 100
+    });
+    let shift = candidates
+        .next()
+        .filter(|_| candidates.next().is_none())
+        .ok_or("未找到可靠的重叠区域。请向下滚动少量距离，保留上一段的部分内容再截图。")?
+        as u32;
+    let height = image
+        .height()
+        .checked_add(shift)
+        .filter(|&h| u64::from(h) * u64::from(image.width()) <= MAX_PIXELS)
+        .ok_or("长图尺寸超出支持范围，请分段保存。")?;
+    let mut joined = RgbaImage::new(image.width(), height);
+    imageops::replace(&mut joined, image, 0, 0);
+    let bottom = imageops::crop_imm(next, 0, next.height() - shift, next.width(), shift);
+    imageops::replace(&mut joined, &*bottom, 0, i64::from(image.height()));
+    Ok(joined)
+}
+
+#[tauri::command]
+pub async fn read_screenshot_clipboard(
+    window: WebviewWindow,
+    app: AppHandle,
+    append: bool,
+) -> Result<Preview> {
+    from(&window, OVERLAY)?;
+    let state = app.state::<Screenshots>();
+    let _busy = state.start()?;
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let context = ClipboardContext::new().map_err(|_| "无法访问剪贴板。")?;
+        let image = context.get_image().map_err(|_| "剪贴板中没有截图。")?;
+        let frame = image
+            .get_dynamic_image()
+            .map_err(|_| "无法读取剪贴板图片。")?;
+        commit(&handle.state::<Screenshots>(), frame.into_rgba8(), append)
+    })
+    .await
+    .map_err(|_| "读取截图时发生错误。")?
+}
+
+#[tauri::command]
+pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool) -> Result<bool> {
+    from(&window, OVERLAY)?;
+    let state = app.state::<Screenshots>();
+    let picture = state
+        .session
+        .lock()
+        .unwrap()
+        .image
+        .clone()
+        .ok_or("请先截图。")?;
+    let settings = app
+        .state::<Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if save {
+            let extension = match settings.format {
+                Format::Png => "png",
+                Format::Jpg => "jpg",
+            };
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "无法获取保存时间。")?
+                .as_millis();
+            let filename = format!("{}-{}.{}", settings.prefix, timestamp, extension);
+            let automatic = settings.folder.is_some();
+            let path = if let Some(folder) = settings.folder {
+                folder.join(filename)
+            } else {
+                let Some(file) = app
+                    .dialog()
+                    .file()
+                    .set_parent(&window)
+                    .add_filter("截图", &[extension])
+                    .set_file_name(filename)
+                    .blocking_save_file()
+                else {
+                    return Ok(false);
+                };
+                file.into_path().map_err(|_| "无法访问保存位置。")?
+            };
+            let bytes = match settings.format {
+                Format::Png => encode(&picture)?,
+                Format::Jpg => {
+                    let background = image::Rgba([255, 255, 255, 255]);
+                    let mut opaque =
+                        RgbaImage::from_pixel(picture.width(), picture.height(), background);
+                    imageops::overlay(&mut opaque, picture.as_ref(), 0, 0);
+                    let rgb = DynamicImage::ImageRgba8(opaque).into_rgb8();
+                    let mut output = Vec::new();
+                    JpegEncoder::new_with_quality(&mut output, 90)
+                        .encode(
+                            rgb.as_raw(),
+                            rgb.width(),
+                            rgb.height(),
+                            ExtendedColorType::Rgb8,
+                        )
+                        .map_err(|_| "无法编码 JPG 截图。")?;
+                    output
+                }
+            };
+            crate::vault::write_atomic(&path, &bytes, automatic)?;
+        } else {
+            copy_png(&encode(&picture)?)?;
+        }
+        if settings.sound {
+            screenshot_settings::sound();
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "处理截图时发生错误。")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn desktop_preview_preserves_pixel_detail_on_wide_displays() {
+        let screen = RgbaImage::from_fn(2560, 32, |x, y| {
+            let shade = if (x + y) % 2 == 0 { 0 } else { 255 };
+            Rgba([shade, shade, shade, 255])
+        });
+        let backdrop = desktop_preview(&screen).unwrap();
+        let png = STANDARD
+            .decode(backdrop.url.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let decoded = image::load_from_memory_with_format(&png, image::ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(decoded, screen);
+    }
+
+    #[test]
+    fn joins_only_new_rows_and_rejects_unrelated_or_duplicate_frames() {
+        let source =
+            RgbaImage::from_fn(64, 150, |x, y| Rgba([x as u8, y as u8, (x + y) as u8, 255]));
+        let first = imageops::crop_imm(&source, 0, 0, 64, 80).to_image();
+        let second = imageops::crop_imm(&source, 0, 37, 64, 80).to_image();
+        let third = imageops::crop_imm(&source, 0, 70, 64, 80).to_image();
+        let merged = stitch(&first, &first, &second).unwrap();
+        assert_eq!(stitch(&merged, &second, &third).unwrap(), source);
+        assert!(stitch(&merged, &second, &second).is_err());
+        assert!(stitch(&merged, &second, &RgbaImage::new(64, 80)).is_err());
+    }
+}
+
+pub const FLOAT_PREFIX: &str = "screenshot-float-";
+
+impl Screenshots {
+    pub fn clear(&self) {
+        *self.session.lock().unwrap() = Session::default();
+    }
+
+    pub fn remove_float(&self, label: &str) {
+        self.floats.lock().unwrap().remove(label);
+    }
+
+    fn current(&self) -> Result<Arc<RgbaImage>> {
+        self.session
+            .lock()
+            .unwrap()
+            .image
+            .clone()
+            .ok_or_else(|| "请先截图。".into())
+    }
+}
+
+#[tauri::command]
+pub async fn original_screenshot(
+    window: WebviewWindow,
+    state: State<'_, Screenshots>,
+) -> Result<String> {
+    from(&window, OVERLAY)?;
+    let image = state.current()?;
+    tauri::async_runtime::spawn_blocking(move || png_data_url(&image))
+        .await
+        .map_err(|_| "无法读取原图。")?
+}
+
+#[tauri::command]
+pub async fn apply_screenshot(
+    window: WebviewWindow,
+    app: AppHandle,
+    png: String,
+) -> Result<Preview> {
+    from(&window, OVERLAY)?;
+    let state = app.state::<Screenshots>();
+    let _busy = state.start()?;
+    if png.len() > 88_000_000 {
+        return Err("标注后的图片太大，请先裁剪。".into());
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let data = STANDARD.decode(png).map_err(|_| "无法读取标注图片。")?;
+        let mut reader =
+            image::ImageReader::with_format(Cursor::new(data), image::ImageFormat::Png);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16_384);
+        limits.max_image_height = Some(32_768);
+        limits.max_alloc = Some(MAX_PIXELS * 4);
+        reader.limits(limits);
+        let image = reader
+            .decode()
+            .map_err(|_| "无法读取标注图片。")?
+            .into_rgba8();
+        commit(&handle.state::<Screenshots>(), image, false)
+    })
+    .await
+    .map_err(|_| "应用标注时发生错误。")?
+}
+
+#[tauri::command]
+pub async fn recognize_screenshot(
+    window: WebviewWindow,
+    state: State<'_, Screenshots>,
+) -> Result<String> {
+    from(&window, OVERLAY)?;
+    let picture = state.current()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::screenshot_ocr::recognize(&encode(&picture)?)
+    })
+    .await
+    .map_err(|_| "识别截图时发生错误。")?
+}
+
+#[tauri::command]
+pub fn copy_screenshot_text(window: WebviewWindow, text: String) -> Result<()> {
+    from(&window, OVERLAY)?;
+    crate::pins::copy(text)
+}
+
+#[tauri::command]
+pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
+    from(&window, OVERLAY)?;
+    let state = app.state::<Screenshots>();
+    let image = state.current()?;
+    let (width, height) = (f64::from(image.width()), f64::from(image.height()));
+    let scale = (560.0 / width).min(520.0 / height).min(1.0);
+    let label = format!("{FLOAT_PREFIX}{}", uuid::Uuid::new_v4());
+    {
+        let mut floats = state.floats.lock().unwrap();
+        if floats.len() >= 8 {
+            return Err("最多同时显示 8 张贴图，请先关闭一张。".into());
+        }
+        floats.insert(label.clone(), image);
+    }
+    let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
+        .title("WorkDove · 截图贴图")
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .inner_size(
+            (width * scale).max(220.0),
+            (height * scale).max(100.0) + 36.0,
+        )
+        .min_inner_size(150.0, 90.0)
+        .accept_first_mouse(true)
+        .build();
+    if built.is_err() {
+        state.remove_float(&label);
+        return Err("无法打开截图贴图。".into());
+    }
+    Ok(())
+}
+
+fn float_for(window: &WebviewWindow, state: &Screenshots) -> Result<Arc<RgbaImage>> {
+    state
+        .floats
+        .lock()
+        .unwrap()
+        .get(window.label())
+        .cloned()
+        .ok_or_else(|| "图片已关闭。".into())
+}
+
+#[tauri::command]
+pub async fn floating_screenshot(
+    window: WebviewWindow,
+    state: State<'_, Screenshots>,
+) -> Result<String> {
+    let picture = float_for(&window, &state)?;
+    tauri::async_runtime::spawn_blocking(move || preview(&picture, 0).map(|data| data.url))
+        .await
+        .map_err(|_| "无法加载贴图。")?
+}
+
+#[tauri::command]
+pub async fn copy_floating_screenshot(
+    window: WebviewWindow,
+    state: State<'_, Screenshots>,
+) -> Result<()> {
+    let picture = float_for(&window, &state)?;
+    tauri::async_runtime::spawn_blocking(move || copy_png(&encode(&picture)?))
+        .await
+        .map_err(|_| "复制贴图失败。")?
+}
+
+fn copy_png(png: &[u8]) -> Result<()> {
+    let image = RustImageData::from_bytes(png).map_err(|_| "无法处理截图。")?;
+    ClipboardContext::new()
+        .and_then(|context| context.set_image(image))
+        .map_err(|_| "无法写入剪贴板。".into())
+}
+
+pub(crate) fn commit_long(
+    state: &Screenshots,
+    picture: RgbaImage,
+    frames: usize,
+) -> Result<Preview> {
+    let display = preview(&picture, frames)?;
+    *state.session.lock().unwrap() = Session {
+        image: Some(Arc::new(picture)),
+        last_frame: None,
+        frames,
+    };
+    Ok(display)
+}

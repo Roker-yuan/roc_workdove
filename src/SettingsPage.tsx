@@ -1,3 +1,4 @@
+import type { CapturePreferences } from './ScreenshotWorkspace';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Archive, ExternalLink, FolderOpen, Globe, Image as ImageIcon, Info, LockKeyhole, Palette, Pin, ShieldCheck, Upload, X } from 'lucide-react';
@@ -24,6 +25,7 @@ export type SettingsStatus = {
   backupFolder: string;
   backgroundImage: { id: string; name: string } | null;
   settings: {
+    capture?: CapturePreferences;
     autoPin: boolean;
     browserEnabled: boolean;
     appearance: Appearance;

@@ -1,7 +1,7 @@
 {
   "name": "workdove",
   "productName": "WorkDove",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "桌面置顶便笺与本地账号保险库",
   "private": true,
   "author": "WorkDove",
