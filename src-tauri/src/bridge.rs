@@ -74,7 +74,7 @@ pub fn register(data: &Path) -> Result<()> {
             .join("Google/Chrome/NativeMessagingHosts")
     };
     let manifest = folder.join(format!("{NAME}.json"));
-    let value = json!({"name":NAME,"description":"WorkDove","type":"stdio","path":host,"allowed_origins":[EXTENSION]});
+    let value = json!({"name":NAME,"description":"ROC Dove","type":"stdio","path":host,"allowed_origins":[EXTENSION]});
     vault::write_atomic(&manifest, value.to_string().as_bytes(), false)?;
 
     #[cfg(windows)]

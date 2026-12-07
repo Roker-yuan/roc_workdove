@@ -1,10 +1,10 @@
 {
-  "name": "workdove",
-  "productName": "WorkDove",
-  "version": "0.3.1",
+  "name": "roc-dove",
+  "productName": "ROC Dove",
+  "version": "0.3.2",
   "description": "桌面置顶便笺与本地账号保险库",
   "private": true,
-  "author": "WorkDove",
+  "author": "ROC Dove",
   "scripts": {
     "dev": "vite",
     "start": "tauri dev",

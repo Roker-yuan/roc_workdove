@@ -126,7 +126,7 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
     let snapshot = tauri::async_runtime::spawn_blocking(move || {
         #[cfg(target_os = "macos")]
         if !screen_capture_allowed() {
-            return Err("请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 WorkDove，再重试截图。".to_string());
+            return Err("请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 ROC Dove，再重试截图。".to_string());
         }
         let monitors = Monitor::all().map_err(|_| "无法读取显示器。")?;
         let same_display = |monitor: &&Monitor| {
@@ -156,7 +156,7 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
             .ok_or("找不到主显示器。")?
     };
     let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("index.html".into()))
-        .title("WorkDove · 桌面截图")
+        .title("ROC Dove · 桌面截图")
         .decorations(false)
         .shadow(false)
         .always_on_top(true)
@@ -201,7 +201,7 @@ pub fn launch(app: &AppHandle) {
         if let Err(error) = open_overlay(&app).await {
             app.dialog()
                 .message(error)
-                .title("WorkDove · 桌面截图")
+                .title("ROC Dove · 桌面截图")
                 .show(|_| {});
         }
     });

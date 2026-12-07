@@ -135,7 +135,7 @@ export function VaultTransfer<T extends VaultData>({ status, currentSpace, updat
         {mode === 'import' ? <>
           <div className="transfer-file">
             {file?.encrypted ? <LockKeyhole size={19}/> : <FileText size={19}/>}
-            <div><strong>{file?.name ?? 'WorkDove 记录文件'}</strong><small>{file ? (file.encrypted ? '加密文件' : '明文文件') : '选择 WorkDove 导出的 JSON 文件'}</small></div>
+            <div><strong>{file?.name ?? 'ROC Dove 记录文件'}</strong><small>{file ? (file.encrypted ? '加密文件' : '明文文件') : '选择 ROC Dove 导出的 JSON 文件'}</small></div>
             <button type="button" className="secondary" onClick={chooseFile}>{file ? '更换文件' : '选择文件'}</button>
           </div>
           <label>导入到<select value={space} onChange={event => setSpace(event.target.value)}>

@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Globe, KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Scan, Settings } from 'lucide-react';
+import { KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Scan, Settings } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
 import './style.css';
 import { VaultWorkspace, type VaultData } from './VaultWorkspace';
@@ -16,7 +16,7 @@ import { ScreenshotFloat } from './ScreenshotFloat';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
 import './themes.css';
 
-type Tab = 'pins' | 'screenshots' | 'vault' | 'browser' | 'settings';
+type Tab = 'pins' | 'screenshots' | 'vault' | 'settings';
 type Status = SettingsStatus & VaultData;
 
 const desktop = '__TAURI_INTERNALS__' in window;
@@ -27,10 +27,9 @@ const empty: Status = {
   settings: { autoPin: false, browserEnabled: false, appearance: 'gold_noir', lockMinutes: 10, clipboardSeconds: 30 }, entries: [], spaces: [], trash: [], trashVerified: false,
 };
 const sections = [
-  { tab: 'pins', text: '置顶便笺', icon: Pin },
+  { tab: 'pins', text: '便签', icon: Pin },
   { tab: 'screenshots', text: '截图', icon: Scan },
   { tab: 'vault', text: '账号保险库', icon: KeyRound },
-  { tab: 'browser', text: '浏览器连接', icon: Globe },
 ] as const;
 const mac = navigator.platform.toLowerCase().includes('mac');
 const railPreferenceKey = 'workdove:rail-collapsed';
@@ -48,10 +47,6 @@ function useNativeEvent<T>(name: string, update: (value: T) => void) {
 
 function message(error: unknown) {
   return typeof error === 'string' ? error : error instanceof Error ? error.message : '连接中断，请重试。';
-}
-
-function Banner({ title, description, action }: { title: string; description: string; action?: ReactNode }) {
-  return <header className="page-heading"><div><h1>{title}</h1><p>{description}</p></div>{action}</header>;
 }
 
 function App() {
@@ -128,7 +123,7 @@ function App() {
     <div className="workspace-backdrop" aria-hidden="true">{backgroundUrl && <img src={backgroundUrl} alt=""/>}</div>
     <aside className="rail">
       <div className="rail-header">
-        <div className="brand"><img src={logo} alt=""/><span className="rail-label">WorkDove</span></div>
+        <div className="brand"><img src={logo} alt=""/><span className="rail-label">ROC Dove</span></div>
         <button className="rail-toggle" type="button" aria-label={railToggleLabel} title={railToggleLabel}
           aria-expanded={!railCollapsed} aria-controls="workspace-navigation" onClick={toggleRail}>
           {railCollapsed ? <PanelLeftOpen size={17}/> : <PanelLeftClose size={17}/>}
@@ -159,12 +154,6 @@ function App() {
       {tab === 'vault' && (status.unlocked
         ? <VaultWorkspace status={status} clipboardSeconds={status.settings.clipboardSeconds} update={setStatus} lock={() => perform('lock_vault')}/>
         : <VaultAccess exists={status.exists} unlock={unlock}/>)}
-      {tab === 'browser' && <>
-        <Banner title="浏览器连接" description="用 Chrome 扩展从本机保险库填充当前网站的登录字段。"
-          action={<span className={'badge ' + (browserEnabled ? 'success' : '')}><span className="dot"/>
-            {!status.bridgeAvailable ? '连接不可用' : browserEnabled ? '已启用' : '未启用'}</span>}/>
-        {chrome}
-      </>}
       {tab === 'settings' && <SettingsPage status={status} update={setStatus} notify={setNotice} chrome={chrome} backgroundUrl={backgroundUrl}
         shortcut={lookAndFeel + ' + Shift + V'} lock={() => perform('lock_vault')} goToVault={() => setTab('vault')}/>}
     </main>

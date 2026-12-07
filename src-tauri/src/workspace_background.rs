@@ -107,7 +107,7 @@ pub async fn choose_workspace_background(
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("选择 WorkDove 背景图")
+        .set_title("选择 ROC Dove 背景图")
         .add_filter("背景图片", &["jpg", "jpeg", "png", "webp"])
         .blocking_pick_file();
     let Some(selected) = selected else {

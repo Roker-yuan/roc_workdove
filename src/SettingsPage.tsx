@@ -167,7 +167,7 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
                 {[1, 5, 10, 15, 30].map(value => <option key={value} value={value}>{value} 分钟</option>)}
               </select>
             </label>
-            <label className="settings-row"><span><strong>登录信息剪贴板清理</strong><small>到时清理由 WorkDove 写入、仍留在剪贴板上的登录信息。</small></span>
+            <label className="settings-row"><span><strong>登录信息剪贴板清理</strong><small>到时清理由 ROC Dove 写入、仍留在剪贴板上的登录信息。</small></span>
               <select value={settings.clipboardSeconds} disabled={busy} onChange={event => preference('clipboard_seconds', Number(event.target.value))}>
                 {[15, 30, 60].map(value => <option key={value} value={value}>{value} 秒</option>)}
               </select>
@@ -201,10 +201,10 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
             <div className="settings-actions"><button className="secondary" disabled={busy} onClick={() => void perform('open_settings_folder', { folder: 'data' })}>打开数据目录</button></div>
           </Card>
         </>}
-        {section === 'about' && <Card icon={<Info size={20}/>} title="关于 WorkDove">
-          <div className="settings-app"><img src={logo} alt=""/><div><strong>WorkDove</strong><p>屏幕置顶便笺与本机账号保险库</p></div></div>
+        {section === 'about' && <Card icon={<Info size={20}/>} title="关于 ROC Dove">
+          <div className="settings-app"><img src={logo} alt=""/><div><strong>ROC Dove</strong><p>屏幕置顶便笺与本机账号保险库</p></div></div>
           <div className="settings-row"><strong>当前版本</strong><span>{status.appVersion ? 'v' + status.appVersion : '—'}</span></div>
-          <AppUpdates/>
+          <AppUpdates currentVersion={status.appVersion}/>
         </Card>}
       </div>
     </div>

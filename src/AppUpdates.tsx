@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
-import { Download, RefreshCw } from 'lucide-react';
+import { ArrowRight, Download, RefreshCw } from 'lucide-react';
 
 type CheckResult =
   | { state: 'unconfigured' | 'current' }
@@ -14,7 +14,17 @@ function errorMessage(error: unknown, fallback: string) {
   return typeof error === 'string' ? error : fallback;
 }
 
-export function AppUpdates() {
+function ReleaseFeatures({ notes }: { notes: string | null }) {
+  const text = notes?.trim();
+  const lines = text?.split(/\r?\n/).filter(line => line.trim()) ?? [];
+  const bullet = /^\s*[-*+]\s+/;
+  if (lines.length && lines.every(line => bullet.test(line))) {
+    return <ul>{lines.map((line, index) => <li key={index}>{line.replace(bullet, '')}</li>)}</ul>;
+  }
+  return <p>{text || '暂无此版本的更新说明。'}</p>;
+}
+
+export function AppUpdates({ currentVersion }: { currentVersion: string }) {
   const [result, setResult] = useState<CheckResult>();
   const [checking, setChecking] = useState(false);
   const [confirming, setConfirming] = useState<Available>();
@@ -66,31 +76,44 @@ export function AppUpdates() {
         : result?.state === 'current' ? '当前已是最新版本。'
         : result?.state === 'unconfigured' ? '此安装包尚未配置更新源。'
         : result?.state === 'available' ? '发现新版本 v' + result.version
-        : '检查并安装 WorkDove 的新版本。'}</small></span>
+        : '检查并安装 ROC Dove 的新版本。'}</small></span>
       <div className="actions">
         <button className="secondary" disabled={checking || !!progress} onClick={() => void check()}><RefreshCw size={15}/>检查更新</button>
-        {result?.state === 'available' && <button className="primary" onClick={() => setConfirming(result)}><Download size={15}/>下载并安装</button>}
+        {result?.state === 'available' && <button className="primary" onClick={() => setConfirming(result)}><Download size={15}/>查看更新</button>}
       </div>
     </div>
     {error && <p className="error settings-update-error" role="alert">{error}</p>}
-    {result?.state === 'available' && result.notes && <details className="settings-update-notes">
-      <summary>版本说明</summary><p>{result.notes}</p>
-    </details>}
-    {confirming && <dialog ref={modal} className="settings-dialog" aria-labelledby="install-update-heading"
+    {confirming && <dialog ref={modal} className="settings-dialog update-dialog" aria-labelledby="install-update-heading"
       onCancel={event => { event.preventDefault(); if (!progress) close(); }}>
-      <h2 id="install-update-heading">安装 WorkDove v{confirming.version}</h2>
-      <p className="muted">安装后 WorkDove 会重启，本次运行中的临时置顶便笺将清空。</p>
-      {progress && <div className="settings-update-progress">
-        <progress aria-label="更新进度" max={100} value={percent}/>
-        <small role="status">{progressText}</small>
-      </div>}
-      {installError && <p className="error" role="alert">{installError}</p>}
-      <div className="actions">
-        <button type="button" className="secondary" disabled={!!progress} onClick={close}>取消</button>
-        <button type="button" className="primary" disabled={!!progress} onClick={() => void install(confirming.version)}>
-          {installError ? '重试更新' : '确认更新'}
-        </button>
-      </div>
+      <header className="update-dialog-header">
+        <span className="update-dialog-icon" aria-hidden="true"><Download size={21}/></span>
+        <div>
+          <h2 id="install-update-heading">更新 ROC Dove</h2>
+          <div className="update-dialog-versions">
+            {currentVersion && <><span aria-label={`当前版本 v${currentVersion}`}>v{currentVersion}</span><ArrowRight size={13} aria-hidden="true"/></>}
+            <strong aria-label={`目标版本 v${confirming.version}`}>v{confirming.version}</strong>
+          </div>
+        </div>
+      </header>
+      <section className="update-dialog-features" aria-labelledby="update-features-heading">
+        <h3 id="update-features-heading">本次更新</h3>
+        <div className="update-dialog-notes" tabIndex={0}><ReleaseFeatures notes={confirming.notes}/></div>
+      </section>
+      <footer className="update-dialog-footer">
+        <p className="muted">安装后 ROC Dove 会重启，本次运行中的临时置顶便笺将清空。</p>
+        {progress ? <div className="settings-update-progress">
+          <progress aria-label="更新进度" max={100} value={percent}/>
+          <small role="status">{progressText}</small>
+        </div> : <>
+          {installError && <p className="error" role="alert">{installError}</p>}
+          <div className="actions">
+            <button type="button" className="secondary" autoFocus onClick={close}>取消</button>
+            <button type="button" className="primary" onClick={() => void install(confirming.version)}>
+              {installError ? '重试更新' : '确认更新'}
+            </button>
+          </div>
+        </>}
+      </footer>
     </dialog>}
   </>;
 }

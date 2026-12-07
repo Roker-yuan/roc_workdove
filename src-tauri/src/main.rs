@@ -447,13 +447,13 @@ fn main() {
                 .unwrap()
                 .bridge_available = result.is_ok();
 
-            let open = MenuItem::with_id(app, "open", "打开 WorkDove", true, None::<&str>)?;
+            let open = MenuItem::with_id(app, "open", "打开 ROC Dove", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "置顶剪贴板", true, None::<&str>)?;
             let show_notes = MenuItem::with_id(app, "show-pins", "显示便笺", true, None::<&str>)?;
             let start_capture = MenuItem::with_id(app, "start-capture", "桌面截图", true, None::<&str>)?;
             let stop_capture = MenuItem::with_id(app, "stop-capture", "结束滚动截图", true, None::<&str>)?;
             let lock_item = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
-            let exit = MenuItem::with_id(app, "quit", "退出 WorkDove", true, None::<&str>)?;
+            let exit = MenuItem::with_id(app, "quit", "退出 ROC Dove", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &pin_item, &show_notes, &start_capture, &stop_capture, &lock_item, &exit])?;
             TrayIconBuilder::new()
                 .icon(if cfg!(target_os = "macos") {
@@ -462,7 +462,7 @@ fn main() {
                     Image::from_bytes(include_bytes!("../icons/icon.png"))?
                 })
                 .menu(&menu)
-                .tooltip("WorkDove")
+                .tooltip("ROC Dove")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main(app),
                     "pin" => {
@@ -561,5 +561,5 @@ fn main() {
             vault_transfer::vault_copy_export_key
         ])
         .run(tauri::generate_context!())
-        .expect("无法启动 WorkDove");
+        .expect("无法启动 ROC Dove");
 }

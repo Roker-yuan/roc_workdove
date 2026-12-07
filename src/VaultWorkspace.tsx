@@ -408,7 +408,7 @@ function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeco
         setShown({ key, value });
         timer.current = setTimeout(conceal, 15_000);
       } else if (operation.startsWith('copy_')) {
-        notice('已复制，' + clipboardSeconds + ' 秒后清理 WorkDove 写入的剪贴板内容。');
+        notice('已复制，' + clipboardSeconds + ' 秒后清理 ROC Dove 写入的剪贴板内容。');
       }
     } catch (error) { notice(errorText(error)); }
   }

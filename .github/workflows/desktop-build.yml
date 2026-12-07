@@ -95,7 +95,7 @@ jobs:
       - name: Package Chrome extension and checksums
         run: |
           extension_version=$(node -p "require('./ChromeExtension/manifest.json').version")
-          zip -qr "updater-release/WorkDove-${extension_version}-ChromeExtension.zip" ChromeExtension
+          zip -qr "updater-release/ROC-Dove-${extension_version}-ChromeExtension.zip" ChromeExtension
           cd updater-release
           sha256sum * > "../SHA256SUMS-${GITHUB_REF_NAME#v}.txt"
           mv "../SHA256SUMS-${GITHUB_REF_NAME#v}.txt" .
@@ -104,7 +104,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" updater-release/* --draft --verify-tag --title "WorkDove $RELEASE_TAG" --notes-from-tag
+          gh release create "$RELEASE_TAG" updater-release/* --draft --verify-tag --title "ROC Dove $RELEASE_TAG" --notes-from-tag
           gh release edit "$RELEASE_TAG" --draft=false --latest
 
   chrome-extension:

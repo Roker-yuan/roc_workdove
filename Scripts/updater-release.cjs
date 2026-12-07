@@ -1,8 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const appConfig = require('../src-tauri/tauri.conf.json');
+const productSlug = appConfig.productName.replace(/\s+/g, '-');
 const targets = [
   { rust: 'aarch64-apple-darwin', platform: 'darwin-aarch64', label: 'mac-arm64' },
   { rust: 'x86_64-apple-darwin', platform: 'darwin-x86_64', label: 'mac-x64' },
@@ -21,7 +23,7 @@ function secureUrl(value) {
 function repositoryUrl() {
   const repository = process.env.GITHUB_REPOSITORY;
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
-    throw new Error('Set GITHUB_REPOSITORY to the WorkDove owner/repository or supply WORKDOVE_UPDATE_URL.');
+    throw new Error('Set GITHUB_REPOSITORY to the ROC Dove owner/repository or supply WORKDOVE_UPDATE_URL.');
   }
   return secureUrl((process.env.GITHUB_SERVER_URL || 'https://github.com') + '/' + repository);
 }
@@ -59,7 +61,9 @@ function configure(output) {
 }
 
 function oneFile(directory, pattern, versionPart) {
-  const names = fs.readdirSync(directory).filter(name => pattern.test(name) && (!versionPart || name.includes(versionPart)));
+  const names = fs.readdirSync(directory).filter(name =>
+    name.replace(/[\s_]+/g, '-').startsWith(productSlug) &&
+    pattern.test(name) && (!versionPart || name.includes(versionPart)));
   if (names.length !== 1) throw new Error('Expected exactly one ' + pattern + ' artifact in ' + directory);
   return path.join(directory, names[0]);
 }
@@ -86,12 +90,21 @@ function collect(input, output) {
   const tag = 'v' + currentVersion;
   const download = repositoryUrl() + '/releases/download/' + tag + '/';
   const manifest = { version: currentVersion, pub_date: new Date().toISOString(), platforms: {} };
+  const [kind, signature, message] = execFileSync('git', [
+    'for-each-ref', '--format=%(objecttype)%00%(contents:signature)%00%(contents)', 'refs/tags/' + tag,
+  ], { cwd: root, encoding: 'utf8' }).split('\0');
+  if (kind === 'tag') {
+    const body = message.trim();
+    const signedBlock = signature.trim();
+    const notes = signedBlock && body.endsWith(signedBlock) ? body.slice(0, -signedBlock.length).trimEnd() : body;
+    if (notes) manifest.notes = notes;
+  }
   fs.mkdirSync(output, { recursive: true });
 
   for (const target of targets) {
     const downloadDir = path.join(input, 'WorkDove-release-' + target.rust);
     const mac = target.platform.startsWith('darwin');
-    const name = 'WorkDove-' + currentVersion + '-' + target.label;
+    const name = productSlug + '-' + currentVersion + '-' + target.label;
     const updaterName = name + (mac ? '.app.tar.gz' : '-setup.exe');
     const updater = oneFile(path.join(downloadDir, mac ? 'macos' : 'nsis'), mac ? /\.app\.tar\.gz$/ : /-setup\.exe$/);
     const signature = fs.readFileSync(updater + '.sig', 'utf8').trim();

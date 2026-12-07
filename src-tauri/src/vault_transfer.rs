@@ -17,7 +17,7 @@ const FORMAT: &str = "workdove-records";
 const VERSION: u32 = 1;
 const AAD: &[u8] = b"WorkDove records transfer v1";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
-const INVALID_FILE: &str = "无法读取记录。请选择有效的 WorkDove 记录导出文件。";
+const INVALID_FILE: &str = "无法读取记录。请选择有效的 ROC Dove 记录导出文件。";
 const INVALID_KEY: &str = "加密密钥有误，或导出文件已损坏。";
 
 #[derive(Deserialize, Serialize)]
@@ -245,8 +245,8 @@ pub async fn vault_pick_import(window: WebviewWindow, app: AppHandle) -> Result<
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("选择 WorkDove 记录导出文件")
-        .add_filter("WorkDove 记录", &["json"])
+        .set_title("选择 ROC Dove 记录导出文件")
+        .add_filter("ROC Dove 记录", &["json"])
         .blocking_pick_file();
     let Some(selected) = selected else {
         return Ok(None);
@@ -429,9 +429,9 @@ pub async fn vault_export(
         .dialog()
         .file()
         .set_parent(&window)
-        .set_title("保存 WorkDove 记录导出文件")
-        .set_file_name(format!("WorkDove-records-{}.json", vault::now()))
-        .add_filter("WorkDove 记录", &["json"])
+        .set_title("保存 ROC Dove 记录导出文件")
+        .set_file_name(format!("ROC-Dove-records-{}.json", vault::now()))
+        .add_filter("ROC Dove 记录", &["json"])
         .blocking_save_file();
     let Some(selected) = selected else {
         return Ok(None);

@@ -29,7 +29,7 @@ impl Default for ScreenshotSettings {
         Self {
             shortcut: "Alt+Shift+S".into(),
             format: Format::Png,
-            prefix: "WorkDove".into(),
+            prefix: "ROC Dove".into(),
             folder: None,
             sound: false,
             copy_feedback: true,

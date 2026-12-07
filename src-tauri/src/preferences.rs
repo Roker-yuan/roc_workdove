@@ -126,7 +126,7 @@ pub async fn choose_backup_directory(
     let folder = app
         .dialog()
         .file()
-        .set_title("选择 WorkDove 备份目录")
+        .set_title("选择 ROC Dove 备份目录")
         .set_directory(if current.is_dir() {
             current
         } else {
@@ -180,7 +180,7 @@ pub fn open_settings_folder(
 fn copy_backup(vault_path: &Path, backup_root: &Path) -> Result<PathBuf> {
     let bytes = fs::read(vault_path).map_err(|_| "无法读取保险库。请先创建保险库。")?;
     let destination = backup_root.join(format!(
-        "WorkDove-vault-{}-{}.json",
+        "ROC-Dove-vault-{}-{}.json",
         vault::now(),
         Uuid::new_v4()
     ));
@@ -241,13 +241,13 @@ pub async fn restore_backup(
     let selected = app
         .dialog()
         .file()
-        .set_title("选择 WorkDove 加密备份")
+        .set_title("选择 ROC Dove 加密备份")
         .set_directory(if folder.is_dir() {
             folder
         } else {
             desktop.data.clone()
         })
-        .add_filter("WorkDove 加密备份", &["json"])
+        .add_filter("ROC Dove 加密备份", &["json"])
         .blocking_pick_file();
     let Some(selected) = selected else {
         return Ok(None);

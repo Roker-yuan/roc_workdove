@@ -92,7 +92,7 @@
     `;
     menu = document.createElement('div');
     const title = document.createElement('header');
-    title.textContent = field === 'password' ? 'WorkDove · 填入密码' : 'WorkDove · 填入用户名';
+    title.textContent = field === 'password' ? 'ROC Dove · 填入密码' : 'ROC Dove · 填入用户名';
     menu.append(title);
     for (const suggestion of suggestions) {
       const button = document.createElement('button');

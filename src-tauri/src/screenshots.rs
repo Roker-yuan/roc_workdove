@@ -480,7 +480,7 @@ pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()>
         floats.insert(label.clone(), image);
     }
     let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
-        .title("WorkDove · 截图贴图")
+        .title("ROC Dove · 截图贴图")
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
