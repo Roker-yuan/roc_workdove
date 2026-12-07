@@ -31,6 +31,8 @@
 .capture-frame::after { position: absolute; inset: 0; z-index: 1; border: 1px solid var(--capture-outline); content: ""; }
 .capture-canvas { position: absolute; display: block; cursor: crosshair; touch-action: none; }
 .capture-canvas[data-selecting] { cursor: default; }
+.capture-canvas[data-text-tool] { cursor: text; }
+.capture-canvas:focus { outline: none; }
 .capture-mark-outline {
   position: absolute; z-index: 1; pointer-events: none; border: 1px dashed var(--capture-outline);
   box-shadow: 0 0 0 1px rgb(18 36 50 / .6);
@@ -73,13 +75,17 @@
 }
 .capture-overlay button:not(.primary):not(.secondary):hover:not(:disabled),
 .capture-overlay button:not(.primary):not(.secondary)[aria-pressed="true"] { background: #264954; color: #95f9ea; }
-.capture-overlay button:focus-visible { outline: 2px solid #79f6e2; outline-offset: 1px; }
 .capture-toolbar input[type="color"] { width: 27px; height: 26px; padding: 3px; cursor: pointer; background: #233c49; border-color: #466371; }
 .capture-toolbar .capture-stroke-width {
   width: auto; height: 28px; padding: 2px 4px; border: 1px solid #466371; border-radius: 6px;
   color-scheme: dark; color: #eafffc; background: #233c49; font-size: 11px;
 }
-.capture-toolbar .capture-text { width: min(175px, calc(100vw - 36px)); color: white; background: #122432; border-color: #426473; }
+.capture-overlay .capture-inline-text {
+  position: absolute; z-index: 5; height: 32px; padding: 4px 10px;
+  color: #eafffc; background: #122432; border: 1px solid #426473; border-radius: 7px;
+  outline-offset: 2px; box-shadow: 0 4px 14px #06132170; user-select: text;
+}
+.capture-inline-text::placeholder { color: #a8bfc6; }
 .capture-toolbar-error { width: 100%; color: #ffb3a4; text-shadow: 0 1px 3px black; }
 .capture-start { position: absolute; z-index: 3; top: 42px; left: 50%; transform: translateX(-50%); padding: 7px 9px; gap: 8px; white-space: nowrap; }
 .capture-start > svg { color: #79f6e2; }

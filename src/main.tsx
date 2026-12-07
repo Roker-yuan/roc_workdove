@@ -14,6 +14,7 @@ import { ScreenshotWorkspace, defaultCapturePreferences } from './ScreenshotWork
 import { ScreenshotOverlay } from './ScreenshotOverlay';
 import { ScreenshotFloat } from './ScreenshotFloat';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
+import { AppUpdateDialog, AppUpdates, useAppUpdates } from './AppUpdates';
 import './themes.css';
 
 type Tab = 'pins' | 'screenshots' | 'vault' | 'settings';
@@ -56,6 +57,7 @@ function App() {
     catch { return false; }
   });
   const [status, setStatus] = useState(empty);
+  const updates = useAppUpdates(desktop && windowLabel === 'main');
   const pinBoard = usePinBoard();
   const backgroundId = status.backgroundImage?.id;
   const [background, setBackground] = useState<{ id: string; url: string }>();
@@ -155,8 +157,11 @@ function App() {
         ? <VaultWorkspace status={status} clipboardSeconds={status.settings.clipboardSeconds} update={setStatus} lock={() => perform('lock_vault')}/>
         : <VaultAccess exists={status.exists} unlock={unlock}/>)}
       {tab === 'settings' && <SettingsPage status={status} update={setStatus} notify={setNotice} chrome={chrome} backgroundUrl={backgroundUrl}
-        shortcut={lookAndFeel + ' + Shift + V'} lock={() => perform('lock_vault')} goToVault={() => setTab('vault')}/>}
+        shortcut={lookAndFeel + ' + Shift + V'} lock={() => perform('lock_vault')} goToVault={() => setTab('vault')}
+        updates={<AppUpdates updates={updates}/>}/>}
     </main>
+    {updates.confirming && <AppUpdateDialog currentVersion={status.appVersion} update={updates.confirming}
+      dismiss={() => updates.setConfirming(undefined)}/>}
   </div>;
 }
 

@@ -1,6 +1,5 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
 const appConfig = require('../src-tauri/tauri.conf.json');
@@ -40,6 +39,17 @@ function version() {
     throw new Error('The release tag must match the application version (v' + js + ').');
   }
   return js;
+}
+
+function releaseNotes(currentVersion) {
+  const file = 'release-notes/v' + currentVersion + '.md';
+  const source = path.join(root, file);
+  if (!fs.existsSync(source)) throw new Error('Write the user-facing changes in ' + file + ' before publishing.');
+  const notes = fs.readFileSync(source, 'utf8').trim();
+  if (!/^[-*+][ \t]+\S/m.test(notes) || [...notes].length > 8_000) {
+    throw new Error(file + ' must include a change list and fit within 8,000 characters.');
+  }
+  return notes;
 }
 
 function configure(output) {
@@ -89,16 +99,7 @@ function collect(input, output) {
   const currentVersion = version();
   const tag = 'v' + currentVersion;
   const download = repositoryUrl() + '/releases/download/' + tag + '/';
-  const manifest = { version: currentVersion, pub_date: new Date().toISOString(), platforms: {} };
-  const [kind, signature, message] = execFileSync('git', [
-    'for-each-ref', '--format=%(objecttype)%00%(contents:signature)%00%(contents)', 'refs/tags/' + tag,
-  ], { cwd: root, encoding: 'utf8' }).split('\0');
-  if (kind === 'tag') {
-    const body = message.trim();
-    const signedBlock = signature.trim();
-    const notes = signedBlock && body.endsWith(signedBlock) ? body.slice(0, -signedBlock.length).trimEnd() : body;
-    if (notes) manifest.notes = notes;
-  }
+  const manifest = { version: currentVersion, notes: releaseNotes(currentVersion), pub_date: new Date().toISOString(), platforms: {} };
   fs.mkdirSync(output, { recursive: true });
 
   for (const target of targets) {
@@ -124,9 +125,10 @@ function collect(input, output) {
 try {
   const [, , action, input, output] = process.argv;
   if (action === 'config' && input) configure(input);
+  else if (action === 'validate-notes') releaseNotes(version());
   else if (action === 'stage' && input && output) stage(input, output);
   else if (action === 'collect' && input && output) collect(input, output);
-  else throw new Error('Usage: updater-release.cjs config <file>, stage <target> <dir> or collect <artifacts> <release-directory>');
+  else throw new Error('Usage: updater-release.cjs config <file>, validate-notes, stage <target> <dir> or collect <artifacts> <release-directory>');
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;

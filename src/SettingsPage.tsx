@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { invoke } from '@tauri-apps/api/core';
 import { Archive, ExternalLink, FolderOpen, Globe, Image as ImageIcon, Info, LockKeyhole, Palette, Pin, ShieldCheck, Upload, X } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
-import { AppUpdates } from './AppUpdates';
 import './settings.css';
 
 const themes = [
@@ -67,9 +66,9 @@ export function ChromeConnection({ enabled, available, busy, change, openFolder 
   </Card>;
 }
 
-export function SettingsPage<T extends SettingsStatus>({ status, update, notify, chrome, shortcut, lock, goToVault, backgroundUrl }: {
+export function SettingsPage<T extends SettingsStatus>({ status, update, notify, chrome, shortcut, lock, goToVault, backgroundUrl, updates }: {
   status: T; update: (status: T) => void; notify: (message: string) => void;
-  chrome: ReactNode; backgroundUrl?: string; shortcut: string; lock: () => void; goToVault: () => void;
+  chrome: ReactNode; backgroundUrl?: string; shortcut: string; lock: () => void; goToVault: () => void; updates: ReactNode;
 }) {
   const [section, setSection] = useState<Section>('general');
   const [busy, setBusy] = useState(false);
@@ -204,7 +203,7 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
         {section === 'about' && <Card icon={<Info size={20}/>} title="关于 ROC Dove">
           <div className="settings-app"><img src={logo} alt=""/><div><strong>ROC Dove</strong><p>屏幕置顶便笺与本机账号保险库</p></div></div>
           <div className="settings-row"><strong>当前版本</strong><span>{status.appVersion ? 'v' + status.appVersion : '—'}</span></div>
-          <AppUpdates currentVersion={status.appVersion}/>
+          {updates}
         </Card>}
       </div>
     </div>

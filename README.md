@@ -44,14 +44,16 @@ npm start
 
 ### 软件更新
 
-在「设置 → 关于」里点击「检查更新」。发现新版本后可阅读版本说明，并确认下载和安装。客户端会按操作系统与架构选择安装包，校验签名及其绑定的版本后再安装。
+ROC Dove 启动时会在后台检查更新。发现新版本后会显示版本说明，可选择立即更新、取消或跳过此版本。跳过的版本仍可通过「设置 → 关于」手动检查和安装。客户端会按操作系统与架构选择安装包，校验签名及其绑定的版本后再安装。
 
 应用配置已包含 ROC Dove 的更新公钥。启用自动签名发布时，将仓库变量 `WORKDOVE_CI_RELEASE` 设为 `true`，并在 GitHub 仓库 Secrets 中配置对应的 `TAURI_SIGNING_PRIVATE_KEY` 和 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。私钥及密码须单独备份，已安装客户端后续依靠同一公钥验证更新。需要为单独分发渠道使用不同密钥时，可在该渠道的首次打包前通过仓库变量 `WORKDOVE_UPDATE_PUBKEY` 指定其公钥。
 
 启用后，推送与应用版本一致的稳定标签（例如 `v0.2.8`），工作流先生成四个平台安装包及签名，再统一发布 GitHub Release 和 `latest.json`。默认发布源为该仓库的公开 Release。若通过独立 HTTPS 服务分发，使用仓库变量 `WORKDOVE_UPDATE_URL` 指定清单地址，并将发布产物同步到该服务。手动本地构建可以用同名环境变量和 `WORKDOVE_UPDATE_PUBKEY` 运行 `node Scripts/updater-release.cjs config src-tauri/updater.release.json`，再向 Tauri 构建传入 `--config src-tauri/updater.release.json` 和签名环境变量。
 
+打标签前，在 `release-notes/` 创建与标签同名的 Markdown 文件，例如 `release-notes/v0.3.2.md`。逐条写清用户会看到的新增功能、行为变化和修复，涉及特定平台或升级后需要操作时请注明。应用内更新弹窗和 GitHub Release 使用同一份说明。缺少有效说明时，发布流程会停止。
+
 采用本机签名发布时，可用 `stage <Rust target> <产物目录>` 和 `collect <所有平台产物的父目录> <发布目录>` 归集安装包、签名和清单，再作为同一个 GitHub Release 发布。
 
-旧版本需先用新版安装包升级一次，才能使用应用内更新。首个 GitHub Release 发布前，客户端会提示发布源尚无可用版本。Tauri 更新签名与 macOS 公证和 Windows 代码签名是独立的发布配置。
+旧版本需先用新版安装包升级一次，才能使用应用内更新。首个 GitHub Release 发布前，手动检查会提示发布源尚无可用版本。Tauri 更新签名与 macOS 公证和 Windows 代码签名是独立的发布配置。
 
 本地文件是试用构建。公开分发前需配置 Apple Developer ID 签名及公证、Windows Authenticode 签名，以及 Chrome 扩展的发布渠道。

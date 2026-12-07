@@ -67,10 +67,8 @@
 .update-dialog { width: min(510px, calc(100vw - 32px)); }
 .update-dialog[open] { display: flex; flex-direction: column; gap: 16px; }
 .update-dialog-header { display: flex; align-items: center; gap: 12px; }
-.update-dialog-icon {
-  display: grid; place-items: center; width: 43px; height: 43px; flex: 0 0 auto;
-  border: 1px solid var(--selected-line); border-radius: 10px; background: var(--selected); color: var(--blue);
-}
+.update-dialog-close { margin-inline-start: auto; align-self: flex-start; }
+.update-dialog-icon { flex: 0 0 auto; object-fit: contain; }
 .update-dialog-versions { display: flex; align-items: center; gap: 7px; margin-top: 4px; font-size: 12px; color: var(--muted); }
 .update-dialog-versions strong { color: var(--blue); }
 .update-dialog-features {

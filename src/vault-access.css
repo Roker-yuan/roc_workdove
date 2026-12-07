@@ -94,7 +94,6 @@
   width: 36px;
   height: 36px;
   color: var(--muted);
-  outline-offset: -2px;
 }
 
 .vault-password-input .icon:hover { color: var(--ink); }
