@@ -42,7 +42,7 @@ fn parse(s: &str) -> Option<Proxy> {
     Some(Proxy { enabled, local })
 }
 pub fn read(kind: &str) -> Option<Proxy> {
-    parse(&run(NETWORK, &[&format!("-get{kind}proxy"), "Wi-Fi"])?)
+    parse(&run(NETWORK, &[&format!("-get{kind}proxy"), &service()?])?)
 }
 fn connection(addr: SocketAddr) -> Result<(), ErrorKind> {
     TcpStream::connect_timeout(&addr, Duration::from_millis(400))
@@ -87,11 +87,14 @@ fn owner(port: u16) -> String {
     label.into()
 }
 pub fn toggle(kind: &str, on: bool) -> bool {
+    let Some(service) = service() else {
+        return false;
+    };
     run(
         NETWORK,
         &[
             &format!("-set{kind}proxystate"),
-            "Wi-Fi",
+            &service,
             if on { "on" } else { "off" },
         ],
     )
@@ -144,18 +147,44 @@ pub fn proxies(clean: bool, notes: &mut Vec<String>) -> (String, bool) {
     }
 }
 
-pub fn wifi() -> Option<String> {
-    let list = run(NETWORK, &["-listnetworkserviceorder"])?;
-    let rows = list.lines().collect::<Vec<_>>();
-    rows.windows(2).find_map(|pair| {
-        if pair[0].split_once(") ")?.1 != "Wi-Fi" || pair[0].contains('*') {
+fn parse_service(list: &str) -> Option<(String, String)> {
+    let lines = list.lines().collect::<Vec<_>>();
+    let mut found = lines.windows(2).filter_map(|pair| {
+        let (index, name) = pair[0].split_once(") ")?;
+        if index.contains('*')
+            || !index.starts_with('(')
+            || name.starts_with('-')
+            || name.is_empty()
+        {
             return None;
         }
         let dev = pair[1]
             .strip_prefix("(Hardware Port: Wi-Fi, Device: ")?
             .strip_suffix(')')?;
-        (dev.starts_with("en") && interface(dev) != "未知").then(|| dev.to_owned())
-    })
+        (dev.starts_with("en") && interface(dev) != "未知")
+            .then(|| (name.to_owned(), dev.to_owned()))
+    });
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+fn service_pair() -> Option<(String, String)> {
+    parse_service(&run(NETWORK, &["-listnetworkserviceorder"])?)
+}
+pub fn service() -> Option<String> {
+    service_pair().map(|p| p.0)
+}
+pub fn wifi() -> Option<String> {
+    service_pair().map(|p| p.1)
+}
+#[test]
+fn renamed_wifi() {
+    let row = "(2) Work LAN\n(Hardware Port: Wi-Fi, Device: en0)\n";
+    assert_eq!(
+        parse_service(row),
+        Some(("Work LAN".to_owned(), "en0".to_owned()))
+    );
+    assert!(parse_service(&row.repeat(2)).is_none());
+    assert!(parse_service(&row.replace("(2)", "(*)")).is_none());
 }
 fn address(dev: &str) -> bool {
     run("/usr/sbin/ipconfig", &["getifaddr", dev])
@@ -235,7 +264,7 @@ pub fn system_web(url: &str) -> String {
     }
 }
 pub fn manual_dns() -> Option<Vec<IpAddr>> {
-    let text = run(NETWORK, &["-getdnsservers", "Wi-Fi"])?;
+    let text = run(NETWORK, &["-getdnsservers", &service()?])?;
     if text.starts_with("There aren't any DNS Servers set on ") {
         return Some(vec![]);
     }
@@ -250,8 +279,9 @@ pub fn reconnect(notes: &mut Vec<String>) {
         return;
     };
     // Re-association triggers DHCP negotiation without replacing a static address or client ID.
-    let dhcp =
-        run(NETWORK, &["-getinfo", "Wi-Fi"]).is_some_and(|s| s.starts_with("DHCP Configuration"));
+    let dhcp = service()
+        .and_then(|name| run(NETWORK, &["-getinfo", &name]))
+        .is_some_and(|s| s.starts_with("DHCP Configuration"));
     let script = format!(
         r#"do shell script "trap '/usr/sbin/networksetup -setairportpower {dev} on' EXIT; /usr/sbin/networksetup -setairportpower {dev} off && /bin/sleep 2 && /usr/sbin/networksetup -setairportpower {dev} on" with administrator privileges"#
     );

@@ -98,9 +98,23 @@ pub fn shortcut(key: &str) -> Result<tauri_plugin_global_shortcut::Shortcut> {
 }
 
 #[tauri::command]
-pub async fn capture_from_workspace(window: WebviewWindow, mode: String) -> Result<()> {
+pub async fn capture_from_workspace(
+    window: WebviewWindow,
+    mode: String,
+    id: Option<uuid::Uuid>,
+) -> Result<()> {
     from(&window, "main")?;
-    if !matches!(mode.as_str(), "region" | "scroll" | "ocr") {
+    if mode == "edit" {
+        return open_overlay(
+            window.app_handle(),
+            Some(format!("edit:{}", id.ok_or("请选择截图。")?)),
+        )
+        .await;
+    }
+    if !matches!(
+        mode.as_str(),
+        "region" | "scroll" | "ocr" | "window" | "full" | "clipboard"
+    ) {
         return Err("未知截图模式。".into());
     }
     open_overlay(window.app_handle(), Some(mode)).await
@@ -112,7 +126,23 @@ pub async fn open_overlay(app: &AppHandle, mode: Option<String>) -> Result<()> {
     }
     let state = app.state::<Scrolling>();
     if app.get_webview_window(OVERLAY).is_some() || state.opening.swap(true, Ordering::AcqRel) {
-        return Ok(());
+        return if mode.is_some() {
+            Err("已有截图任务，请先结束。".into())
+        } else {
+            Ok(())
+        };
+    }
+    #[cfg(target_os = "macos")]
+    if crate::permissions::needs_screen(mode.as_deref()) && !crate::permissions::screen_allowed() {
+        state.opening.store(false, Ordering::Release);
+        crate::show_main(app);
+        return app
+            .emit_to(
+                "main",
+                "permission-needed",
+                mode.as_deref().unwrap_or("region"),
+            )
+            .map_err(|_| "请在设置中开启屏幕录制权限。".into());
     }
     if let Some(mode) = mode {
         if let Some(main) = app.get_webview_window("main") {
@@ -147,9 +177,19 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
     let size = *display.size();
     let scale = display.scale_factor();
     let app_for_capture = app.clone();
+    let mode = app
+        .state::<Scrolling>()
+        .workspace_mode
+        .lock()
+        .unwrap()
+        .clone();
+    let editing = mode
+        .as_deref()
+        .is_some_and(|m| m.starts_with("edit:") || m == "clipboard");
     let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        if editing{return Ok(true)}
         #[cfg(target_os = "macos")]
-        if !screen_capture_allowed() {
+        if !crate::permissions::screen_allowed() {
             return Err("请在 macOS「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 ROC Dove，再重试截图。".to_string());
         }
         let monitors = Monitor::all().map_err(|_| "无法读取显示器。")?;
@@ -231,16 +271,6 @@ pub fn launch(app: &AppHandle) {
     });
 }
 
-#[cfg(target_os = "macos")]
-fn screen_capture_allowed() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGPreflightScreenCaptureAccess() -> bool;
-        fn CGRequestScreenCaptureAccess() -> bool;
-    }
-    unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() }
-}
-
 #[tauri::command]
 pub async fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
     from(&window, OVERLAY)?;
@@ -320,9 +350,28 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Scrolling>();
+        let mode = state.workspace_mode.lock().unwrap().clone();
+        if let Some(raw) = mode.as_deref().and_then(|v| v.strip_prefix("edit:")) {
+            let preview = app
+                .state::<Screenshots>()
+                .open_history(raw.parse().map_err(|_| "无效截图编号。")?)?;
+            return Ok(ScreenPreview {
+                mode: Some("edit".into()),
+                monitor: 0,
+                preview,
+                shortcut: settings.shortcut,
+            });
+        }
+        if mode.as_deref() == Some("clipboard") {
+            return Ok(ScreenPreview {
+                mode,
+                monitor: 0,
+                preview: desktop_preview(&RgbaImage::new(1, 1))?,
+                shortcut: settings.shortcut,
+            });
+        }
         let snapshot = state.snapshot.lock().unwrap();
         let (id, image) = snapshot.as_ref().ok_or("桌面截图已关闭。")?;
-        let mode = state.workspace_mode.lock().unwrap().clone();
         Ok(ScreenPreview {
             mode,
             monitor: *id,

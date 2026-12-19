@@ -1,0 +1,87 @@
+.perm-line > span:first-of-type {
+  flex: 1;
+}
+.perm-line > svg,
+.perm-box > svg,
+.perm-tip > svg {
+  flex: none;
+  color: var(--blue);
+}
+dialog.perm-modal {
+  width: min(510px, 92vw);
+  margin: auto;
+  padding: 32px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--white);
+  color: var(--ink);
+  text-align: center;
+  box-shadow: 0 24px 90px #0004;
+}
+.perm-modal::backdrop {
+  background: #11172666;
+  backdrop-filter: blur(5px);
+}
+.perm-symbol {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  background: linear-gradient(150deg, #a9b2c1, #596171);
+  color: white;
+  margin: 0 auto 18px;
+  box-shadow: 0 4px 12px #0002;
+}
+.perm-modal h2 {
+  font-size: 23px;
+  margin: 0;
+}
+.perm-modal p,
+.perm-tip {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin: 10px 0;
+}
+.perm-box,
+.perm-tip,
+.perm-modal footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+.perm-box {
+  padding: 19px;
+  border-radius: 16px;
+  background: var(--card-surface);
+  border: 1px solid var(--line);
+  margin: 24px 0 14px;
+  box-shadow: 0 5px 16px #0001;
+}
+.perm-box strong {
+  flex: 1;
+  font-size: 15px;
+}
+.perm-box small {
+  font-size: 13px;
+}
+.perm-tip {
+  padding: 15px;
+  border: 1px dashed var(--line);
+  border-radius: 14px;
+}
+.perm-tip[data-guide='true'] {
+  border-color: var(--blue);
+}
+.perm-modal footer {
+  margin-top: 25px;
+  justify-content: space-between;
+}
+.perm-link {
+  background: transparent;
+  color: var(--blue);
+  border: 0;
+  padding: 0;
+}

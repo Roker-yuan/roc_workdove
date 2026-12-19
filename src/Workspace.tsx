@@ -48,6 +48,13 @@ export type UI = {
   size: number;
   history: number;
   compact: boolean;
+  hideItems?: boolean;
+  reverseLists?: boolean;
+  shortcuts?: string[];
+  darkSkin?: Appearance;
+  lightSkin?: Appearance;
+  darkAccent?: string;
+  lightAccent?: string;
 };
 export const defaults: UI = {
   follow: false,
@@ -223,6 +230,14 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
       ? ['网络诊断', '检查连接状态', Activity, 'green', 'network']
       : ['随手记', '打开编辑器', NotebookPen, 'green', 'notes'],
   ];
+  const choices = [
+    ...quick,
+    ['新建随手记', '写下想法', NotebookPen, 'purple', 'newnote'],
+    ['截图工作区', '继续标注', Scan, 'green', 'screenshots'],
+    ['快速命令', '搜索与操作', Command, 'blue', 'palette'],
+    ['便签列表', '查看全部', Pin, 'gold', 'pins'],
+  ] as typeof quick;
+  const shortcuts = quick.map((fallback, i) => choices.find((item) => item[4] === ui.shortcuts?.[i]) || fallback);
   const active = board.notes.filter((n) => board.activeIds?.includes(n.id));
   const [mean, , loss] = stats(summary?.points || []);
   return (
@@ -245,8 +260,8 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
         </div>
       </section>
       <div className="v-quick">
-        {quick.map(([title, sub, Icon, color, a]) => (
-          <button key={title} className="card v-row" onClick={() => action(a)}>
+        {shortcuts.map(([title, sub, Icon, color, a], slot) => (
+          <button key={slot} className="card v-row" onClick={() => action(a)}>
             <Tile icon={Icon} color={color} />
             <span>
               {title}
@@ -256,7 +271,7 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
           </button>
         ))}
       </div>
-      <div className="v-lists">
+      <div className="v-lists" data-reverse={ui.reverseLists}>
         {(['notes', 'pins'] as const).map((tab, i) => (
           <section key={tab} className="card v-list">
             <header className="v-row">
@@ -266,7 +281,12 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
                 <ChevronRight size={13} />
               </button>
             </header>
-            {i === 0 ? (
+            {ui.hideItems ? (
+              <button className="v-empty" onClick={() => go(tab)}>
+                <LockKeyhole />
+                已隐藏内容 · 打开查看
+              </button>
+            ) : i === 0 ? (
               notes.length ? (
                 notes.slice(0, 4).map((n, j) => (
                   <button key={n.id} className="v-row v-item" onClick={() => action('note:' + n.id)}>
@@ -281,11 +301,7 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
               ) : (
                 <button className="v-empty" onClick={() => action(status.unlocked ? 'newnote' : 'notes')}>
                   {status.unlocked ? <NotebookPen /> : <LockKeyhole />}
-                  {status.unlocked
-                    ? '新建一条随手记'
-                    : status.exists
-                      ? '解锁后查看最近随手记'
-                      : '创建保险库，开始记录'}
+                  {status.unlocked ? '新建一条随手记' : status.exists ? '解锁后查看最近随手记' : '创建保险库，开始记录'}
                 </button>
               )
             ) : active.length ? (
@@ -337,24 +353,86 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
     </div>
   );
 }
-export function Palette({ board, notes, action, close }: WorkspaceProps & { close: () => void }) {
+export function Palette({ board, notes, action, close, status, ui }: WorkspaceProps & { close: () => void }) {
   const [q, setQ] = useState(''),
     [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const [kind, filter] = useState('全部');
+  const [results, show] = useState<{ id: string; title: string; excerpt: string }[]>([]);
+  const [fixed, pin] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('roc:commands') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const needle = q.trim().toLowerCase();
+  useEffect(() => {
+    show([]);
+    if (!status.unlocked || !needle || ui.hideItems) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      void invoke<typeof results>('list_quick_notes', { search: needle })
+        .then((rows) => {
+          if (live) show(rows.filter((n) => n.excerpt));
+        })
+        .catch(() => {});
+    }, 100);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [needle, status.unlocked, ui.hideItems]);
+  function toggle(a: string) {
+    const next = fixed.includes(a) ? fixed.filter((v) => v !== a) : [a, ...fixed];
+    pin(next);
+    try {
+      localStorage.setItem('roc:commands', JSON.stringify(next));
+    } catch {}
+  }
   const commands: [string, string, LucideIcon, string][] = [
     ['新建随手记', 'newnote', NotebookPen, mac ? '⌘ N' : 'Ctrl N'],
     ['新建便签', 'newpin', Pin, ''],
     ['开始截图', 'capture', Scan, ''],
     ...sections.map((s) => [s.text, s.tab, s.icon, ''] as [string, string, LucideIcon, string]),
-    ...notes.map(
-      (n) =>
-        [n.title || '未命名随手记', 'note:' + n.id, FileText, '随手记'] as [string, string, LucideIcon, string],
+    ...(ui.hideItems ? [] : notes).map(
+      (n) => [n.title || '未命名随手记', 'note:' + n.id, FileText, '随手记'] as [string, string, LucideIcon, string],
     ),
-    ...board.notes.map(
-      (n) => [n.text.slice(0, 90), 'copy:' + n.id, Copy, '复制便签'] as [string, string, LucideIcon, string],
+    ...(status.unlocked && !ui.hideItems ? results : [])
+      .filter((n) => !notes.some((t) => t.id === n.id && t.title.toLowerCase().includes(needle)))
+      .map(
+        (n) =>
+          [(n.title || '未命名') + ' · ' + n.excerpt, 'note:' + n.id, FileText, '正文'] as [
+            string,
+            string,
+            LucideIcon,
+            string,
+          ],
+      ),
+    ...(ui.hideItems ? [] : board.notes).map(
+      (n) => [n.text, 'copy:' + n.id, Copy, '复制便签'] as [string, string, LucideIcon, string],
     ),
   ];
-  const filtered = commands.filter((c) => c[0].toLowerCase().includes(q.trim().toLowerCase())).slice(0, 50);
+  const filtered = commands
+    .filter(
+      ([label, a]) =>
+        (kind === '全部' || kind === (a.startsWith('copy:') ? '便签' : a.startsWith('note:') ? '随手记' : '命令')) &&
+        label.toLowerCase().includes(needle),
+    )
+    .sort((a, b) => Number(fixed.includes(b[1])) - Number(fixed.includes(a[1])))
+    .slice(0, 50);
+  function match(label: string) {
+    const i = label.toLowerCase().indexOf(needle);
+    if (i < 0 || !needle) return label.slice(0, 95);
+    return (
+      <>
+        {i > 25 ? '…' : ''}
+        {label.slice(Math.max(0, i - 25), i)}
+        <mark>{label.slice(i, i + needle.length)}</mark>
+        {label.slice(i + needle.length, i + needle.length + 62)}
+      </>
+    );
+  }
   useEffect(() => {
     list.current?.children[cursor]?.scrollIntoView({ block: 'nearest' });
   }, [cursor]);
@@ -385,13 +463,41 @@ export function Palette({ board, notes, action, close }: WorkspaceProps & { clos
         />
         <kbd>Esc</kbd>
       </label>
+      <div className="v-row six-kinds">
+        {['全部', '命令', '随手记', '便签'].map((v) => (
+          <button
+            key={v}
+            className="icon"
+            aria-pressed={kind === v}
+            onClick={() => {
+              filter(v);
+              setCursor(0);
+            }}
+          >
+            {v}
+          </button>
+        ))}
+        {ui.hideItems && <small>隐私模式</small>}
+      </div>
       <div className="v-commands" ref={list}>
         {filtered.map(([label, a, Icon, key], j) => (
-          <button key={a} className="v-row" aria-current={j === cursor} onClick={() => choose(a)}>
-            <Icon size={17} />
-            <span>{label}</span>
-            {key && <small className="v-end">{key}</small>}
-          </button>
+          <div key={a} className="v-row">
+            <button className="v-row" aria-current={j === cursor} onClick={() => choose(a)}>
+              <Icon size={17} />
+              <span>{match(label)}</span>
+              {key && <small className="v-end">{key}</small>}
+            </button>
+            {!a.includes(':') && (
+              <button
+                className="icon six-pin"
+                title="置顶命令"
+                aria-pressed={fixed.includes(a)}
+                onClick={() => toggle(a)}
+              >
+                <Pin size={14} />
+              </button>
+            )}
+          </div>
         ))}
         {!filtered.length && <p className="muted">没有匹配项</p>}
       </div>

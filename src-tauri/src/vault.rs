@@ -71,6 +71,8 @@ pub struct Records {
     #[serde(default)]
     pub pin_favorites: Vec<PinFavorite>,
     #[serde(default)]
+    pub deleted_notes: Vec<(u64, crate::quick_notes::QuickNote)>,
+    #[serde(default)]
     pub quick_notes: Vec<crate::quick_notes::QuickNote>,
 }
 
@@ -86,6 +88,7 @@ impl Default for Records {
             trash: Vec::new(),
             pin_favorites: Vec::new(),
             quick_notes: Vec::new(),
+            deleted_notes: Vec::new(),
         }
     }
 }
@@ -389,6 +392,9 @@ pub fn open(file: &Path, password: &str, create: bool) -> Result<Session> {
         Records::default()
     };
     records
+        .deleted_notes
+        .retain(|(deleted, _)| now().saturating_sub(*deleted) < TRASH_SECONDS);
+    records
         .trash
         .retain(|item| now().saturating_sub(item.deleted) < TRASH_SECONDS);
     let session = Session { key, salt, records };
@@ -513,7 +519,10 @@ mod tests {
         assert_eq!(updated.password_changed_at(), updated.history[0].changed);
         updated.updated += 60;
         let edited_again = entry(input("new", original.url()), Some(&updated)).unwrap();
-        assert_eq!(edited_again.password_changed_at(), updated.history[0].changed);
+        assert_eq!(
+            edited_again.password_changed_at(),
+            updated.history[0].changed
+        );
         let local = entry(input("demo", "http://localhost:3000/login"), None).unwrap();
         assert!(local.origin.is_empty());
         assert_eq!(local.url(), "http://localhost:3000/login");

@@ -19,10 +19,24 @@ const CLIENTS: [(&str, &str); 3] = [
 ];
 const TUNNEL: &str = "net.tunnelblick.tunnelblick";
 const NETWORK: &str = "/usr/sbin/networksetup";
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::Emitter;
+static STOP: AtomicBool = AtomicBool::new(false);
+#[tauri::command]
+pub fn stop_switch(window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::from(&window, "main")?;
+    STOP.store(true, Ordering::Release);
+    Ok(())
+}
 static BUSY: Mutex<()> = Mutex::new(());
 
 #[derive(serde::Serialize, Debug)]
 pub struct Report {
+    network: String,
+    os: String,
+    preview: Vec<String>,
+    revision: Option<String>,
+    status: &'static str,
     clients: String,
     link: String,
     gateway: String,
@@ -59,13 +73,27 @@ pub async fn network_recovery(
     target: String,
     options: Vec<String>,
     flush: bool,
+    profile: Option<u8>,
+    revision: Option<String>,
 ) -> Result<Report, String> {
     crate::from(&window, "main")?;
-    let file = desktop.data.join("network-baseline-v1.json");
+    let slot = profile.unwrap_or(0);
+    if slot > 15 {
+        return Err("场景编号无效。".into());
+    }
+    let file = desktop.data.join(if slot == 0 {
+        "network-baseline-v1.json".to_owned()
+    } else {
+        format!("network-baseline-scene-{slot}.json")
+    });
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = BUSY
             .try_lock()
             .map_err(|_| "网络急救箱正在运行。".to_string())?;
+        STOP.store(false, Ordering::Release);
+        if mode == Mode::Restore && (revision.is_none() || revision != baseline::revision(&file)) {
+            return Err("网络配置已变化或无法确认，请重新诊断并确认后再恢复。".into());
+        }
         if mode == Mode::Switch {
             let id = target_id(&target).ok_or("请选择支持的客户端。")?;
             if objc2_app_kit::NSWorkspace::sharedWorkspace()
@@ -75,12 +103,27 @@ pub async fn network_recovery(
                 return Err("未找到目标客户端，原连接已保留。".to_string());
             }
         }
-        Ok(execute(mode, flush, &target, &options, &file))
+        if matches!(mode, Mode::Standard | Mode::Deep | Mode::Switch)
+            && crate::permissions::automation_status() == 0
+        {
+            let _ = window.emit("permission-needed", "automation");
+            return Err("请允许控制 Tunnelblick 或先手动退出它，再重新确认操作。".into());
+        }
+        Ok(execute(mode, flush, &target, &options, &file, |step| {
+            let _ = window.emit("switch-step", step);
+        }))
     })
     .await
     .map_err(|_| "网络检测中断，请重新检测。".to_string())?
 }
 
+#[tauri::command]
+pub async fn network_context(window: tauri::WebviewWindow) -> Result<String, String> {
+    crate::from(&window, "main")?;
+    tauri::async_runtime::spawn_blocking(baseline::context)
+        .await
+        .map_err(|_| "无法检查网络变化。".into())
+}
 fn run(path: &str, args: &[&str]) -> Option<String> {
     run_output(path, args, false)
 }
@@ -115,6 +158,10 @@ fn run_output(path: &str, args: &[&str], keep_error: bool) -> Option<String> {
             }
         }
     }
+}
+
+pub(super) fn tunnel_running() -> bool {
+    running(TUNNEL)
 }
 
 fn running(id: &str) -> bool {
@@ -198,9 +245,19 @@ fn switch(target: &str, ready: bool, notes: &mut Vec<String>) {
     }
 }
 
-fn execute(mode: Mode, flush: bool, target: &str, options: &[String], file: &Path) -> Report {
+fn execute(
+    mode: Mode,
+    flush: bool,
+    target: &str,
+    options: &[String],
+    file: &Path,
+    progress: impl Fn(u8),
+) -> Report {
     let mut notes = vec![];
     let ready = if matches!(mode, Mode::Standard | Mode::Deep | Mode::Switch) {
+        if mode == Mode::Switch {
+            progress(2)
+        }
         disconnect(&mut notes)
     } else {
         true
@@ -208,15 +265,25 @@ fn execute(mode: Mode, flush: bool, target: &str, options: &[String], file: &Pat
     if mode == Mode::Restore {
         baseline::restore(file, options, &mut notes)
     }
+    if mode == Mode::Switch {
+        progress(3)
+    }
     let (mut proxy, clear) = health::proxies(
         matches!(
             mode,
             Mode::Light | Mode::Standard | Mode::Deep | Mode::Switch
-        ) && !personal_running(),
+        ) && !personal_running()
+            && !(mode == Mode::Switch && STOP.load(Ordering::Acquire)),
         &mut notes,
     );
     if mode == Mode::Switch {
-        switch(target, ready && clear, &mut notes);
+        if STOP.load(Ordering::Acquire) {
+            notes.push("已停止后续切换，之前的断开操作不会撤回。".into())
+        } else {
+            progress(4);
+            switch(target, ready && clear, &mut notes);
+        }
+        progress(5);
     }
     if mode == Mode::Deep {
         health::reconnect(&mut notes)
@@ -297,7 +364,24 @@ fn execute(mode: Mode, flush: bool, target: &str, options: &[String], file: &Pat
     {
         notes.push("多个个人代理客户端同步运行，请确认是否需要同时开启。".into())
     }
+    let status = classify(
+        &system,
+        &domestic,
+        &proxy,
+        &paths.join(" "),
+        personal_count(&active),
+    );
     let mut report = Report {
+        network: baseline::context(),
+        os: format!(
+            "macOS {}",
+            run("/usr/bin/sw_vers", &["-productVersion"])
+                .unwrap_or_default()
+                .trim()
+        ),
+        revision: None,
+        preview: vec![],
+        status,
         clients: if active.is_empty() {
             "均未运行".into()
         } else {
@@ -318,12 +402,70 @@ fn execute(mode: Mode, flush: bool, target: &str, options: &[String], file: &Pat
         baseline: None,
     };
     baseline::compare(file, mode == Mode::Save, &mut report);
+    if !report.restore.is_empty() {
+        report.revision = baseline::revision(file)
+    }
     report
+}
+fn personal_count(active: &[&str]) -> usize {
+    active
+        .iter()
+        .filter(|name| CLIENTS.iter().any(|(_, n)| name == &n))
+        .count()
+}
+fn classify(
+    system: &str,
+    domestic: &str,
+    proxy: &str,
+    paths: &str,
+    personal: usize,
+) -> &'static str {
+    let sites = [system, domestic]
+        .iter()
+        .filter(|s| s.contains("HTTP 2"))
+        .count();
+    if proxy.contains("拒绝连接") {
+        return "error";
+    }
+    if sites == 0 {
+        return if [system, domestic]
+            .iter()
+            .all(|v| v.is_empty() || v.contains("未知"))
+        {
+            "unknown"
+        } else {
+            "error"
+        };
+    }
+    if sites < 2
+        || personal > 1
+        || proxy.contains("无法确认")
+        || proxy.contains("未知")
+        || paths.contains("未知")
+    {
+        return "warning";
+    }
+    if paths.contains("utun") {
+        "tunnel"
+    } else {
+        "ok"
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn health_is_independent_of_operation_messages() {
+        assert_eq!(classify("HTTP 200", "HTTP 200", "", "utun3", 1), "tunnel");
+        assert_eq!(classify("HTTP 200", "HTTP 200", "", "en0", 0), "ok");
+        assert_eq!(
+            classify("HTTP 200", "HTTP 200", "拒绝连接", "en0", 0),
+            "error"
+        );
+        assert_eq!(classify("失败", "HTTP 200", "", "en0", 0), "warning");
+        assert_eq!(classify("", "", "", "", 0), "unknown");
+    }
     #[test]
     fn known_clients_only() {
         assert_eq!(target_id("Tunnelblick"), Some(TUNNEL));
@@ -334,7 +476,14 @@ mod tests {
     #[ignore = "Live read-only macOS network check"]
     fn live_check() {
         let dir = tempfile::tempdir().unwrap();
-        let report = execute(Mode::Check, true, "", &[], &dir.path().join("test.json"));
+        let report = execute(
+            Mode::Check,
+            true,
+            "",
+            &[],
+            &dir.path().join("test.json"),
+            |_| {},
+        );
         println!("{report:?}");
         assert!(!report.link.is_empty() && !report.system.is_empty());
     }
@@ -343,7 +492,10 @@ mod tests {
 #[tauri::command]
 pub async fn save_network_log(window: tauri::WebviewWindow, text: String) -> Result<bool, String> {
     crate::from(&window, "main")?;
-    if text.len() > 1024 * 1024 || !text.starts_with("ROC Dove · 网络诊断") {
+    let json = text.starts_with('{')
+        && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["records"].is_array());
+    let ext = if json { "json" } else { "txt" };
+    if text.len() > 8 * 1024 * 1024 || !(json || text.starts_with("ROC Dove · 网络诊断")) {
         return Err("报告内容无效。".into());
     }
     let selected = window
@@ -351,27 +503,35 @@ pub async fn save_network_log(window: tauri::WebviewWindow, text: String) -> Res
         .file()
         .set_parent(&window)
         .set_title("保存网络诊断报告")
-        .set_file_name(format!("ROC-Dove-network-{}.txt", crate::vault::now()))
-        .add_filter("文本文件", &["txt"])
+        .set_file_name(format!("ROC-Dove-network-{}.{ext}", crate::vault::now()))
+        .add_filter("诊断报告", &[ext])
         .blocking_save_file();
     let Some(selected) = selected else {
         return Ok(false);
     };
     let path = selected.into_path().map_err(|_| "无效的保存路径。")?;
-    if path.extension().and_then(|v| v.to_str()) != Some("txt") {
-        return Err("请选择 .txt 文本文件。".into());
+    if path.extension().and_then(|v| v.to_str()) != Some(ext) {
+        return Err("请保留报告文件扩展名。".into());
     }
     std::fs::write(path, text).map_err(|_| "保存失败，请选择其他位置。")?;
     Ok(true)
 }
 
 #[tauri::command]
-pub async fn latency_sample(window: tauri::WebviewWindow) -> Result<Option<f64>, String> {
+pub async fn latency_sample(
+    window: tauri::WebviewWindow,
+    probe: Option<String>,
+) -> Result<Option<f64>, String> {
     crate::from(&window, "main")?;
-    tauri::async_runtime::spawn_blocking(|| {
+    let target = match probe.as_deref() {
+        Some("1.1.1.1") => "1.1.1.1",
+        Some("119.29.29.29") => "119.29.29.29",
+        _ => "223.5.5.5",
+    };
+    tauri::async_runtime::spawn_blocking(move || {
         let text = run(
             "/sbin/ping",
-            &["-n", "-c", "1", "-W", "900", "-t", "2", "223.5.5.5"],
+            &["-n", "-c", "1", "-W", "900", "-t", "2", target],
         )?;
         text.split("time=")
             .nth(1)?

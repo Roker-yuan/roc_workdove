@@ -3,6 +3,8 @@
 mod bridge;
 #[cfg(target_os = "macos")]
 mod network_recovery;
+#[cfg(target_os = "macos")]
+mod permissions;
 mod pin_window;
 mod pins;
 mod preferences;
@@ -346,6 +348,9 @@ fn background(app: AppHandle) {
             let resumed = now
                 .duration_since(previous_tick)
                 .is_ok_and(|delta| delta > Duration::from_secs(5));
+            if resumed {
+                let _ = app.emit_to("main", "workspace-resumed", ());
+            }
             previous_tick = now;
             let desktop = app.state::<Desktop>();
             let (expired, auto) = {
@@ -576,6 +581,8 @@ fn main() {
                     if lock(window.app_handle()).is_err() {
                         return;
                     }
+                    #[cfg(target_os = "macos")]
+                    permissions::dismiss();
                 }
                 let _ = window.hide();
             }
@@ -583,11 +590,21 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             state,
             #[cfg(target_os = "macos")]
+            permissions::permission_control,
+            #[cfg(target_os = "macos")]
+            permissions::tunnel_permission,
+            #[cfg(target_os = "macos")]
             network_recovery::network_recovery,
             #[cfg(target_os = "macos")]
             network_recovery::save_network_log,
+            #[cfg(target_os = "macos")]
+            network_recovery::stop_switch,
             quick_notes::stage_quick_note,
             quick_notes::list_quick_notes,
+            quick_notes::note_trash,
+            quick_notes::export_markdown,
+            #[cfg(target_os = "macos")]
+            network_recovery::network_context,
             quick_notes::reveal_quick_note,
             quick_notes::change_quick_note,
             updates::check_app_update,

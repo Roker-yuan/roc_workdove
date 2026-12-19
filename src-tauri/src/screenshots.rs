@@ -180,23 +180,53 @@ pub(crate) fn stitch(
     if before == after {
         return Err("没有检测到滚动后的新内容。".into());
     }
-    let mut changes = vec![0];
-    for pair in after.windows(2) {
-        changes.push(changes.last().copied().unwrap_or_default() + usize::from(pair[0] != pair[1]));
-    }
-    let mut candidates = (8..=after.len() - 24).filter(|&shift| {
-        let shared = after.len() - shift;
-        if changes[shared - 1] < 3 {
-            return false;
+    // First try the entire frame. For sticky headers or footers, search only the moving band.
+    let match_rows = |top: usize, end: usize| -> Option<usize> {
+        let content = end.checked_sub(top)?;
+        if content < 32 {
+            return None;
         }
-        let misses = before[shift..].iter().zip(&after).filter(|(a, b)| a != b);
-        misses.take(shared * 6 / 100 + 1).count() <= shared * 6 / 100
-    });
-    let shift = candidates
-        .next()
-        .filter(|_| candidates.next().is_none())
+        let mut changes = vec![0];
+        for pair in after[top..end].windows(2) {
+            changes.push(
+                changes.last().copied().unwrap_or_default() + usize::from(pair[0] != pair[1]),
+            );
+        }
+        let mut candidates = (8..=content - 24).filter(|&shift| {
+            let shared = content - shift;
+            if changes[shared - 1] < 3 {
+                return false;
+            }
+            let misses = before[top + shift..end]
+                .iter()
+                .zip(&after[top..end])
+                .filter(|(a, b)| a != b);
+            misses.take(shared * 6 / 100 + 1).count() <= shared * 6 / 100
+        });
+        candidates.next().filter(|_| candidates.next().is_none())
+    };
+    let fixed = |reverse: bool| {
+        let mut count = 0;
+        for i in 0..before.len() / 3 {
+            let j = if reverse { before.len() - 1 - i } else { i };
+            if before[j] != after[j] {
+                break;
+            }
+            count += 1;
+        }
+        if count >= 4 {
+            count
+        } else {
+            0
+        }
+    };
+    let top = fixed(false);
+    let bottom = fixed(true);
+    let shift = match_rows(top, after.len() - bottom)
+        .or_else(|| match_rows(0, after.len()))
         .ok_or("未找到可靠的重叠区域。请向下滚动少量距离，保留上一段的部分内容再截图。")?
         as u32;
+    let footer = bottom as u32;
     let height = image
         .height()
         .checked_add(shift)
@@ -204,8 +234,14 @@ pub(crate) fn stitch(
         .ok_or("长图尺寸超出支持范围，请分段保存。")?;
     let mut joined = RgbaImage::new(image.width(), height);
     imageops::replace(&mut joined, image, 0, 0);
-    let bottom = imageops::crop_imm(next, 0, next.height() - shift, next.width(), shift);
-    imageops::replace(&mut joined, &*bottom, 0, i64::from(image.height()));
+    let bottom = imageops::crop_imm(
+        next,
+        0,
+        next.height() - shift - footer,
+        next.width(),
+        shift + footer,
+    );
+    imageops::replace(&mut joined, &*bottom, 0, i64::from(image.height() - footer));
     Ok(joined)
 }
 
@@ -356,6 +392,46 @@ mod tests {
     }
 
     #[test]
+    fn sticky_bars_are_kept_once() {
+        let src = RgbaImage::from_fn(80, 150, |x, y| Rgba([x as u8, y as u8, (y * 3) as u8, 255]));
+        let frame = |start: u32| {
+            RgbaImage::from_fn(80, 110, |x, y| {
+                if !(15..95).contains(&y) {
+                    Rgba([0, 0, 0, 255])
+                } else {
+                    *src.get_pixel(x, start + y - 15)
+                }
+            })
+        };
+        let a = frame(0);
+        let b = frame(40);
+        let c = frame(70);
+        let result = stitch(&stitch(&a, &a, &b).unwrap(), &b, &c).unwrap();
+        assert_eq!(result.height(), 180);
+        assert_eq!(imageops::crop_imm(&result, 0, 15, 80, 150).to_image(), src);
+    }
+    #[test]
+    fn history_reedit_preserves_original_and_clear_blocks_lookup() {
+        let state = Screenshots::default();
+        let id = uuid::Uuid::new_v4();
+        let image = RgbaImage::from_pixel(64, 48, Rgba([23, 12, 56, 255]));
+        state.history.lock().unwrap().push(Shot {
+            width: 64,
+            height: 48,
+            thumbnail: String::new(),
+            created: 0,
+            id,
+            pixels: Arc::new(image.clone()),
+        });
+        let opened = state.open_history(id).unwrap();
+        assert_eq!((opened.width, opened.height), (64, 48));
+        commit(&state, RgbaImage::new(10, 10), false).unwrap();
+        state.open_history(id).unwrap();
+        assert_eq!(*state.current().unwrap(), image);
+        state.forget_history();
+        assert!(state.open_history(id).is_err());
+    }
+    #[test]
     fn joins_only_new_rows_and_rejects_unrelated_or_duplicate_frames() {
         let source =
             RgbaImage::from_fn(64, 150, |x, y| Rgba([x as u8, y as u8, (x + y) as u8, 255]));
@@ -372,6 +448,26 @@ mod tests {
 pub const FLOAT_PREFIX: &str = "screenshot-float-";
 
 impl Screenshots {
+    pub(crate) fn forget_history(&self) {
+        self.history.lock().unwrap().clear();
+    }
+    pub(crate) fn open_history(&self, id: uuid::Uuid) -> Result<Preview> {
+        let image = self
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or("图片已不在记录中。")?
+            .pixels
+            .clone();
+        let display = preview(&image, 0)?;
+        *self.session.lock().unwrap() = Session {
+            image: Some(image),
+            ..Session::default()
+        };
+        Ok(display)
+    }
     pub fn clear(&self) {
         *self.session.lock().unwrap() = Session::default();
     }
@@ -406,19 +502,22 @@ pub async fn original_screenshot(
 pub async fn apply_screenshot(
     window: WebviewWindow,
     app: AppHandle,
-    png: String,
+    request: Request<'_>,
 ) -> Result<Preview> {
     from(&window, OVERLAY)?;
     let state = app.state::<Screenshots>();
     let _busy = state.start()?;
-    if png.len() > 88_000_000 {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("无法读取标注图片。".into());
+    };
+    if data.len() > 66_000_000 {
         return Err("标注后的图片太大，请先裁剪。".into());
     }
+    let data = data.clone();
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let data = STANDARD.decode(png).map_err(|_| "无法读取标注图片。")?;
         let image = decode_edited_png(&data)?.into_rgba8();
-        commit(&handle.state::<Screenshots>(), image, false)
+        commit_long(&handle.state::<Screenshots>(), image, 0)
     })
     .await
     .map_err(|_| "应用标注时发生错误。")?
@@ -459,8 +558,8 @@ pub async fn copy_edited_screenshot(
     tauri::async_runtime::spawn_blocking(move || {
         let image = decode_edited_png(&png)?;
         copy_image(image.clone())?;
-        remember_shot(&app, &image.into_rgba8());
         copy_feedback(&app, &settings);
+        remember_shot(&app, &image.into_rgba8());
         Ok(())
     })
     .await
@@ -600,7 +699,23 @@ pub struct Shot {
 }
 fn remember_shot(app: &AppHandle, image: &RgbaImage) {
     let max = 64 * 1024 * 1024;
+    if !app
+        .state::<Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .history_enabled
+    {
+        return;
+    }
     if image.len() > max {
+        let _ = app.emit_to(
+            "main",
+            "shot-skipped",
+            "截图已输出，单张超过 64 MiB，未加入历史。",
+        );
         return;
     }
     let scale = (440.0 / image.width() as f64)
@@ -624,6 +739,17 @@ fn remember_shot(app: &AppHandle, image: &RgbaImage) {
     };
     let state = app.state::<Screenshots>();
     let mut list = state.history.lock().unwrap();
+    if !app
+        .state::<Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .history_enabled
+    {
+        return;
+    }
     push_shot(&mut list, shot, max);
     drop(list);
     let _ = app.emit_to("main", "shot-history-changed", ());

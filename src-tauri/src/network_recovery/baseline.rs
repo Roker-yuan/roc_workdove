@@ -8,6 +8,8 @@ use std::{net::IpAddr, path::Path};
 #[derive(Serialize, Deserialize)]
 struct Snapshot {
     saved: u64,
+    #[serde(default)]
+    identity: Option<String>,
     device: String,
     dns: Vec<IpAddr>,
     proxies: [Option<Proxy>; 3],
@@ -74,6 +76,7 @@ pub fn compare(file: &Path, save: bool, report: &mut Report) {
         } else {
             let data = Snapshot {
                 saved: crate::vault::now(),
+                identity: identity(&device),
                 device: device.clone(),
                 dns: dns.clone().unwrap_or_default(),
                 proxies: proxies.clone(),
@@ -90,6 +93,12 @@ pub fn compare(file: &Path, save: bool, report: &mut Report) {
     }
     let Some(base) = load(file) else { return };
     report.baseline = Some(base.saved);
+    let mismatch = base.identity.is_some() && base.identity != identity(&device);
+    if mismatch {
+        report
+            .notes
+            .push("网络环境与所选基准不同或无法读取，请重新确认场景。".into());
+    }
     if base.device != device {
         report
             .diff
@@ -110,14 +119,32 @@ pub fn compare(file: &Path, save: bool, report: &mut Report) {
         report
             .diff
             .push("Wi-Fi DNS 设置与基准不同或无法读取。".into());
-        if dns.is_some() {
+        if !mismatch && dns.is_some() {
+            let describe = |ips: &[IpAddr]| {
+                if ips.is_empty() {
+                    "自动获取".to_string()
+                } else {
+                    ips.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("、")
+                }
+            };
+            report.preview.push(format!(
+                "dns|DNS · {} → {}",
+                describe(dns.as_deref().unwrap_or_default()),
+                describe(&base.dns)
+            ));
             report.restore.push("dns".into())
         }
     }
     for (i, (_, label)) in KINDS.iter().enumerate() {
         if proxies[i] != base.proxies[i] {
             report.diff.push(format!("{label} 代理设置变化"));
-            if can_disable(base.proxies[i].as_ref(), proxies[i].as_ref()) {
+            if !mismatch && can_disable(base.proxies[i].as_ref(), proxies[i].as_ref()) {
+                report
+                    .preview
+                    .push(format!("{label}|{label} 代理 · 已开启 → 关闭"));
                 report.restore.push(label.to_string())
             }
         }
@@ -128,11 +155,54 @@ fn can_disable(old: Option<&Proxy>, new: Option<&Proxy>) -> bool {
         && new.is_some_and(|p| p.enabled && p.local.is_some_and(|a| a.ip().is_loopback()))
 }
 
+// Compare local values only. Never include raw network identifiers in diagnostic exports.
+fn identity(dev: &str) -> Option<String> {
+    let router = run("/usr/sbin/ipconfig", &["getoption", dev, "router"])?;
+    let ssid = run(NETWORK, &["-getairportnetwork", dev]).unwrap_or_default();
+    Some(stamp(&(router, ssid)))
+}
+pub(super) fn context() -> String {
+    let dev = health::wifi();
+    stamp(&(
+        dev.as_deref().and_then(identity),
+        dev,
+        run("/sbin/route", &["-n", "get", "default"]).map(|s| {
+            s.lines()
+                .filter(|l| l.contains("gateway:") || l.contains("interface:"))
+                .collect::<Vec<_>>()
+                .join("|")
+        }),
+    ))
+}
+fn stamp(data: &impl std::hash::Hash) -> String {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+pub(super) fn revision(file: &Path) -> Option<String> {
+    let device = health::wifi()?;
+    Some(stamp(&(
+        std::fs::read(file).ok()?,
+        identity(&device),
+        health::service()?,
+        health::manual_dns()?,
+        serde_json::to_string(&current()).ok()?,
+    )))
+}
 pub fn restore(file: &Path, options: &[String], notes: &mut Vec<String>) {
     let Some(base) = load(file) else {
         notes.push("未找到有效的基准。".into());
         return;
     };
+    let Some(service) = health::service() else {
+        notes.push("无法确认网络服务，未修改设置。".into());
+        return;
+    };
+    if base.identity.is_some() && identity(&base.device) != base.identity {
+        notes.push("网络环境已改变，已阻止恢复，请选择当前网络对应的基准。".into());
+        return;
+    }
     if health::wifi().as_ref() != Some(&base.device)
         || super::personal_running()
         || ["1.1.1.1", "223.5.5.5"]
@@ -147,7 +217,7 @@ pub fn restore(file: &Path, options: &[String], notes: &mut Vec<String>) {
         if values.is_empty() {
             values.push("Empty".into())
         }
-        let mut args = vec!["-setdnsservers", "Wi-Fi"];
+        let mut args = vec!["-setdnsservers", &service];
         args.extend(values.iter().map(String::as_str));
         let ok = run(NETWORK, &args).is_some() && health::manual_dns().as_ref() == Some(&base.dns);
         notes.push(

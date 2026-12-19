@@ -43,6 +43,12 @@ pub enum Change {
         body: String,
         sensitive: bool,
     },
+    Restore {
+        id: Uuid,
+    },
+    Purge {
+        id: Uuid,
+    },
     Delete {
         id: Uuid,
     },
@@ -103,12 +109,37 @@ pub(crate) fn flush(file: &std::path::Path, inner: &mut crate::Inner) -> Result<
 #[tauri::command]
 pub fn list_quick_notes(
     titles_only: Option<bool>,
+    search: Option<String>,
     window: WebviewWindow,
     desktop: State<Desktop>,
 ) -> Result<serde_json::Value> {
     from(&window, "main")?;
     let inner = desktop.state.lock().unwrap();
     let records = &inner.session.as_ref().ok_or(LOCKED)?.records;
+    if let Some(search) = search {
+        let q = search.trim().to_lowercase();
+        let values = records
+            .quick_notes
+            .iter()
+            .filter_map(|note| {
+                let n = inner
+                    .pending_note
+                    .as_ref()
+                    .filter(|d| d.id == note.id)
+                    .unwrap_or(note);
+                if n.sensitive || note.sensitive || q.is_empty() {
+                    return None;
+                }
+                let body = n.body.to_lowercase();
+                let pos = body.find(&q)?;
+                let start = body[..pos].chars().count().saturating_sub(15);
+                let excerpt: String = n.body.chars().skip(start).take(80).collect();
+                Some(serde_json::json!({"id":n.id,"title":n.title,"excerpt":excerpt}))
+            })
+            .take(50)
+            .collect();
+        return Ok(serde_json::Value::Array(values));
+    }
     if titles_only == Some(true) {
         return Ok(serde_json::Value::Array(records.quick_notes.iter()
             .filter(|n| !n.sensitive && !inner.pending_note.as_ref().is_some_and(|d| d.id==n.id && d.sensitive))
@@ -118,6 +149,63 @@ pub fn list_quick_notes(
     serde_json::to_value(previews).map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+pub fn note_trash(window: WebviewWindow, desktop: State<Desktop>) -> Result<serde_json::Value> {
+    from(&window, "main")?;
+    let inner = desktop.state.lock().unwrap();
+    Ok(serde_json::Value::Array(
+        inner
+            .session
+            .as_ref()
+            .ok_or(LOCKED)?
+            .records
+            .deleted_notes
+            .iter()
+            .rev()
+            .filter(|(time, _)| vault::now().saturating_sub(*time) < vault::TRASH_SECONDS)
+            .map(|(time, n)| serde_json::json!({"id":n.id,"title":n.title,"deleted":time}))
+            .collect(),
+    ))
+}
+#[tauri::command]
+pub async fn export_markdown(
+    window: WebviewWindow,
+    desktop: State<'_, Desktop>,
+    id: Uuid,
+) -> Result<bool> {
+    from(&window, "main")?;
+    use tauri_plugin_dialog::DialogExt;
+    let path = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .add_filter("Markdown", &["md"])
+        .set_file_name("Note.md")
+        .blocking_save_file();
+    let Some(file) = path else { return Ok(false) };
+    let file = file.into_path().map_err(|_| "无效保存路径。")?;
+    if file.extension().and_then(|v| v.to_str()) != Some("md") {
+        return Err("请选择 .md 文件。".into());
+    }
+    let inner = desktop.state.lock().unwrap();
+    let n = inner
+        .session
+        .as_ref()
+        .ok_or(LOCKED)?
+        .records
+        .quick_notes
+        .iter()
+        .find(|n| n.id == id)
+        .ok_or(MISSING)?;
+    let md = if n.title.is_empty() {
+        n.body.clone()
+    } else {
+        format!("# {}\n\n{}", n.title, n.body)
+    };
+    vault::write_atomic(&file, md.as_bytes(), false)
+        .map_err(|_| "导出失败，请检查目标文件夹。".to_string())?;
+    Ok(true)
+}
 #[tauri::command]
 pub fn reveal_quick_note(
     window: WebviewWindow,
@@ -177,10 +265,29 @@ pub fn change_quick_note(
         }
         Change::Delete { id } => {
             let index = notes.iter().position(|note| note.id == id).ok_or(MISSING)?;
-            notes.remove(index);
+            let note = notes.remove(index);
+            proposed.deleted_notes.push((vault::now(), note));
+            None
+        }
+        Change::Restore { id } => {
+            let index = proposed
+                .deleted_notes
+                .iter()
+                .position(|(time, n)| {
+                    n.id == id && vault::now().saturating_sub(*time) < vault::TRASH_SECONDS
+                })
+                .ok_or(MISSING)?;
+            notes.push(proposed.deleted_notes.remove(index).1);
+            None
+        }
+        Change::Purge { id } => {
+            proposed.deleted_notes.retain(|(_, n)| n.id != id);
             None
         }
     };
+    proposed
+        .deleted_notes
+        .retain(|(time, _)| vault::now().saturating_sub(*time) < vault::TRASH_SECONDS);
     vault::save(&desktop.file(), session, &proposed, false)?;
     session.records = proposed;
     if let Some(pending) = &inner.pending_note {
@@ -209,8 +316,10 @@ mod tests {
         let mut session = vault::open(&file, password, true).unwrap();
         let mut legacy = serde_json::to_value(&session.records).unwrap();
         legacy.as_object_mut().unwrap().remove("quick_notes");
+        legacy.as_object_mut().unwrap().remove("deleted_notes");
         let old: vault::Records = serde_json::from_value(legacy).unwrap();
         assert!(old.quick_notes.is_empty());
+        assert!(old.deleted_notes.is_empty());
 
         let note = QuickNote {
             id: Uuid::new_v4(),
@@ -219,6 +328,20 @@ mod tests {
             sensitive: true,
             updated: 1,
         };
+        session.records.deleted_notes.push((
+            vault::now(),
+            QuickNote {
+                id: Uuid::new_v4(),
+                ..note.clone()
+            },
+        ));
+        session.records.deleted_notes.push((
+            1,
+            QuickNote {
+                id: Uuid::new_v4(),
+                ..note.clone()
+            },
+        ));
         session.records.quick_notes.push(note.clone());
         let mut inner = crate::Inner {
             session: Some(session),
@@ -238,6 +361,7 @@ mod tests {
         assert!(!disk.contains(&note.title));
 
         let reopened = vault::open(&file, password, false).unwrap();
+        assert_eq!(reopened.records.deleted_notes.len(), 1);
         let restored = &reopened.records.quick_notes[0];
         assert_eq!(restored.id, note.id);
         assert_eq!(restored.body, "Last edit");

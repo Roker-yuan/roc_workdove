@@ -15,7 +15,8 @@ import {
   Unplug,
   Wifi,
 } from 'lucide-react';
-import { NetworkLog, useNetworkLog } from './NetworkLog';
+import { listen } from '@tauri-apps/api/event';
+import { entry, NetworkLog, useNetworkLog } from './NetworkLog';
 import './network-recovery.css';
 
 const checks = [
@@ -29,6 +30,11 @@ const checks = [
   ['domestic', '百度 · 系统设置', Globe],
 ] as const;
 type Report = Record<(typeof checks)[number][0], string> & {
+  preview?: string[];
+  network?: string;
+  revision?: string;
+  status: 'ok' | 'warning' | 'error' | 'tunnel' | 'unknown';
+  os?: string;
   comparison: [string, string, string][];
   notes: string[];
   diagnostics: string[];
@@ -90,22 +96,95 @@ export function NetworkRecovery({
   const [states, setStates] = useState<[string, boolean, boolean][]>([]);
   const [points, setPoints] = useState<(number | null)[]>([]);
   const [testing, test] = useState(false);
+  const [probe, probeAt] = useState('223.5.5.5'),
+    [sampleTime, stamp] = useState(''),
+    [source, fromClient] = useState('未指定');
   const [mean, jitter, loss] = stats(points);
-  const bad =
-    !!result &&
-    (result.notes.some((n) => !n.startsWith('已保存当前正常网络基准')) ||
-      ![result.system, result.domestic].every((x) => x.includes('HTTP 2')));
-  const proxyError = result?.proxy.includes('拒绝连接');
+  const [names, setNames] = useState<string[]>(() => {
+    try {
+      return (
+        JSON.parse(localStorage.getItem('roc:scenes') || 'null') || [
+          '默认（兼容旧基准）',
+          '家庭',
+          '公司',
+          '手机热点',
+          '自定义',
+        ]
+      );
+    } catch {
+      return ['默认', '家庭', '公司', '手机热点', '自定义'];
+    }
+  });
+  const [profile, setProfile] = useState(0),
+    [stale, expire] = useState(false),
+    [expect, setExpect] = useState('auto'),
+    [step, progress] = useState(0),
+    [journey, track] = useState(''),
+    [refresh, rescan] = useState(0),
+    [filter, find] = useState(''),
+    [agreed, agree] = useState(false);
+  const stopping = useRef(false);
+  const steps = ['记录现场', '断开原连接', '检查代理与路由', '请求打开目标', '检查访问情况', '等待登录', '连接后复测'];
+  const pendingEvent = log.records.find((r) => r.id === journey);
+  useEffect(() => {
+    const invalidate = () => {
+      expire(true);
+      setOptions([]);
+      agree(false);
+      test(false);
+      setPoints([]);
+    };
+    window.addEventListener('online', invalidate);
+    window.addEventListener('offline', invalidate);
+    const subs =
+      '__TAURI_INTERNALS__' in window
+        ? [listen('workspace-resumed', invalidate), listen<number>('switch-step', (e) => progress(e.payload))]
+        : [];
+    let alive = true;
+    const check = () => {
+      if (!busy && !stale && result?.network && !document.hidden)
+        void invoke<string>('network_context')
+          .then((v) => {
+            if (alive && v !== result.network) invalidate();
+          })
+          .catch(() => {});
+    };
+    const timer = setInterval(check, 20000);
+    window.addEventListener('focus', check);
+    const ttl = result && !stale ? setTimeout(invalidate, 300000) : undefined;
+    return () => {
+      alive = false;
+      clearTimeout(ttl);
+      clearInterval(timer);
+      window.removeEventListener('focus', check);
+      window.removeEventListener('online', invalidate);
+      window.removeEventListener('offline', invalidate);
+      subs.forEach((s) => void s.then((f) => f()));
+    };
+  }, [result, stale, busy, testing]);
+  const state =
+    !result || stale ? 'unknown' : result.status === 'tunnel' && expect === 'direct' ? 'warning' : result.status;
+  const bad = state === 'warning' || state === 'error';
+  const proxyError = !stale && result?.proxy.includes('拒绝连接');
   const title = proxyError
     ? '检测到本机代理异常'
-    : !result
-      ? '等待网络诊断'
-      : bad
-        ? '连接需要检查'
-        : '网站访问正常';
+    : stale && result
+      ? '网络状态待复测'
+      : {
+          ok: '网站访问正常',
+          warning: '需要关注',
+          error: '网络访问异常',
+          tunnel: '公网经过隧道',
+          unknown: '等待网络诊断',
+        }[state] || '等待网络诊断';
   useEffect(() => {
-    if (result || points.length)
-      onSummary({ title, info: time ? '上次诊断 · ' + time : '仅延迟采样', bad, points });
+    if (result || points.length || stale)
+      onSummary({
+        title,
+        info: time ? '上次诊断 · ' + time : points.length ? '仅延迟采样' : '请重新检查连接',
+        bad,
+        points,
+      });
   }, [onSummary, title, bad, time, points, result]);
   useEffect(() => {
     if (!active) {
@@ -125,7 +204,7 @@ export function NetworkRecovery({
         live = false;
       };
     }
-  }, [active, panel, busy]);
+  }, [active, panel, busy, refresh]);
   useEffect(() => {
     if (!testing || !active || panel !== 'overview') {
       test(false);
@@ -138,7 +217,7 @@ export function NetworkRecovery({
     };
     async function sample() {
       try {
-        const value = await invoke<number | null>('latency_sample');
+        const value = await invoke<number | null>('latency_sample', { probe });
         if (stopped) return;
         setPoints((prev) => [...prev, value].slice(-60));
         timer = window.setTimeout(sample, 1000);
@@ -156,63 +235,111 @@ export function NetworkRecovery({
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', stop);
     };
-  }, [active, testing, panel]);
+  }, [active, testing, panel, probe]);
 
-  async function run(mode: Mode) {
+  async function run(mode: Mode, retest = false) {
     if (busy) return;
+    const switching = mode === 'switch';
+    stopping.current = false;
+    if (switching) {
+      progress(1);
+      track('');
+    }
     const changes = mode !== 'check' && mode !== 'save';
     test(false);
     const name = mode === 'switch' ? '切换至 ' + target : modes[mode];
     setBusy(changes ? '正在记录操作前的网络状态…' : '正在检查连接、路由和代理…');
     setError('');
-    const capture = async (action: Mode, stage: string, append: boolean) => {
+    let row =
+      retest && pendingEvent
+        ? pendingEvent
+        : entry(
+            name,
+            switching ? target : undefined,
+            points.length
+              ? '独立采样 · ' +
+                  sampleTime +
+                  ' · Ping ' +
+                  probe +
+                  ' · ' +
+                  points.length +
+                  ' 次 · 平均 ' +
+                  mean +
+                  ' ms · 抖动 ' +
+                  jitter +
+                  ' ms · 丢包率 ' +
+                  loss +
+                  '%'
+              : '',
+          );
+    if (switching) row.source = source;
+    const capture = async (action: Mode, stage: string) => {
       const start = new Date();
       const report = await invoke<Report>('network_recovery', {
         mode: action,
+        profile,
+        revision: result?.revision,
         target,
         options,
         flush: flush && action !== 'check',
       });
-      const sampled = points.length
-        ? '\n最近一次手动采样（独立于本次诊断） · Ping 223.5.5.5 · ' +
-          points.length +
-          ' 次 · 平均 ' +
-          mean +
-          ' ms · 抖动 ' +
-          jitter +
-          ' ms · 丢包率 ' +
-          loss +
-          '%'
-        : '';
-      log.add(reportText(report, stage, start) + sampled, append);
+      const { revision, network, preview, ...data } = report;
+      row = {
+        ...row,
+        system: report.os || 'macOS',
+        steps: [...row.steps, { stage, text: reportText(report, stage, start), data }],
+      };
+      log.update(row);
+      expire(false);
+      if (action === 'switch') {
+        if (report.notes.some((v) => v.startsWith('已请求打开'))) {
+          track(row.id);
+          progress(6);
+        } else progress(-1);
+      }
       setTime(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
       setResult(report);
     };
     try {
       if (changes) {
-        await capture('check', name + '前', false);
+        await capture('check', name + '前');
+        if (switching && stopping.current) throw '切换已取消，未执行断开。';
         setBusy('正在执行' + name + '，请留意退出和系统授权提示…');
       }
-      await capture(mode, name + (changes ? '后' : ''), changes);
+      await capture(mode, retest ? '登录后复测' : name + (changes ? '后' : ''));
+      if (retest) progress(7);
       setOptions([]);
     } catch (e) {
-      setError(typeof e === 'string' ? e : '无法完成操作，请在 Mac 桌面版中重试。');
+      const message = typeof e === 'string' ? e : '无法完成操作，请在 Mac 桌面版中重试。';
+      if (switching) progress(-1);
+      log.update({ ...row, steps: [...row.steps, { stage: '未完成', text: message }] });
+      setError(message);
     } finally {
       setBusy('');
     }
   }
 
   function ask(mode: Mode) {
+    agree(false);
     setPending(mode);
     confirm.current?.showModal();
   }
   if (!active) return null;
   const alert = result?.notes ?? [];
+  const visibleRows = [...log.records]
+    .reverse()
+    .map((row, i) => ({ row, i, day: new Date(row.date).toLocaleDateString('zh-CN') }))
+    .filter(({ row, day }) =>
+      [row.date, row.title, row.source, row.target, row.symptom, row.outcome, day]
+        .join(' ')
+        .toLowerCase()
+        .includes(filter.toLowerCase()),
+    );
   return (
     <section className="network-recovery">
       <header className="network-head">
         <h1>网络急救箱</h1>
-        <NetworkLog records={log.records} clear={log.clear} busy={!!busy} pick={pick} />
+        <NetworkLog update={log.update} records={log.records} clear={log.clear} busy={!!busy} pick={pick} />
         <button className="primary" disabled={!!busy} onClick={() => run('check')}>
           <Activity size={16} />
           {result ? '重新诊断' : '开始诊断'}
@@ -232,9 +359,29 @@ export function NetworkRecovery({
       </nav>
       {panel === 'overview' && (
         <>
+          {result && !stale && (
+            <div className="six-advice">
+              {proxyError
+                ? '代理端口拒绝连接，请先退出对应客户端，再尝试轻度修复。'
+                : result.web.includes('解析失败')
+                  ? '域名解析失败，建议对比 DNS 基准。'
+                  : expect === 'direct' && result.status === 'tunnel'
+                    ? '检测到隧道，请检查原客户端的连接状态。'
+                    : expect === 'vpn'
+                      ? '公网探测无法验证 VPN 登录，请在客户端确认，并访问所需服务。'
+                      : bad
+                        ? '请展开完整明细，对比绕过代理与系统访问结果。'
+                        : '此结果仅反映抽查时的网络路径和站点访问。'}
+            </div>
+          )}
           <section className="card v-route" data-bad={bad}>
             <header>
               <h2>{title}</h2>
+              <select aria-label="预期网络" value={expect} onChange={(e) => setExpect(e.target.value)}>
+                <option value="auto">自动判断</option>
+                <option value="direct">希望直连</option>
+                <option value="vpn">希望使用 VPN</option>
+              </select>
               <time className="v-end">{time ? '上次诊断 · ' + time : '点击开始诊断，检查网络路径'}</time>
             </header>
             <div>
@@ -262,11 +409,27 @@ export function NetworkRecovery({
             <section className="card">
               <header>
                 <h2>网络质量</h2>
+                <select
+                  aria-label="Ping 目标"
+                  value={probe}
+                  disabled={testing || !!busy}
+                  onChange={(e) => {
+                    probeAt(e.target.value);
+                    setPoints([]);
+                  }}
+                >
+                  {['223.5.5.5', '119.29.29.29', '1.1.1.1'].map((v) => (
+                    <option key={v}>{v}</option>
+                  ))}
+                </select>
                 <button
                   disabled={!!busy}
                   className="secondary"
                   onClick={() => {
-                    if (!testing) setPoints([]);
+                    if (!testing) {
+                      setPoints([]);
+                      stamp(new Date().toISOString());
+                    }
                     test(!testing);
                   }}
                 >
@@ -283,10 +446,8 @@ export function NetworkRecovery({
               </div>
               <Spark points={points} />
               <small>
-                Ping 223.5.5.5 ·{' '}
-                {points.length && mean === '—'
-                  ? '暂无响应，ICMP 可能受限'
-                  : '最近 ' + points.length + ' / 60 次采样'}
+                Ping {probe} ·{' '}
+                {points.length && mean === '—' ? '暂无响应，ICMP 可能受限' : '最近 ' + points.length + ' / 60 次采样'}
               </small>
             </section>
             <section className="card">
@@ -316,10 +477,7 @@ export function NetworkRecovery({
                     ['系统代理（Wi-Fi）', result?.proxy],
                     ['国内网站', result?.domestic],
                     ['公网路由', result?.routes],
-                    [
-                      'TrustAgent 扩展',
-                      result?.diagnostics.find((t) => t.includes('TrustAgent DNS'))?.split('：')[1],
-                    ],
+                    ['TrustAgent 扩展', result?.diagnostics.find((t) => t.includes('TrustAgent DNS'))?.split('：')[1]],
                   ] as const
                 ).map(([k, v]) => (
                   <div key={k}>
@@ -362,19 +520,27 @@ export function NetworkRecovery({
       )}
       {panel === 'history' ? (
         <section className="card v-history">
-          {log.records.length ? (
-            [...log.records].reverse().map((row, i) => (
-              <button className="v-row" key={i} disabled={!!busy} onClick={() => select({ index: i })}>
-                <History size={16} />
-                {row.slice(1, row.indexOf('】'))}
-                <time className="v-end">
-                  {new Date(row.split('】')[1]?.split(' 至 ')[0]).toLocaleString('zh-CN')}
-                </time>
-                查看报告 ›
-              </button>
+          <input
+            type="search"
+            placeholder="筛选时间、客户端、症状或结果"
+            value={filter}
+            onChange={(e) => find(e.target.value)}
+          />
+          {visibleRows.length ? (
+            visibleRows.map(({ row, i, day }, index) => (
+              <div key={row.id}>
+                {visibleRows[index - 1]?.day !== day && <h3>{day}</h3>}
+                <button className="v-row" key={i} disabled={!!busy} onClick={() => select({ index: i })}>
+                  <History size={16} />
+                  {row.title} · {row.outcome}
+                  {row.symptom !== '未指定' ? ' · ' + row.symptom : ''}
+                  <time className="v-end">{new Date(row.date).toLocaleString('zh-CN')}</time>
+                  查看报告 ›
+                </button>
+              </div>
             ))
           ) : (
-            <div className="v-empty">诊断后可在这里回看报告</div>
+            <div className="v-empty">{filter ? '没有匹配记录' : '诊断后可在这里回看报告'}</div>
           )}
         </section>
       ) : (
@@ -425,6 +591,49 @@ export function NetworkRecovery({
             )}
             {panel === 'switch' && (
               <>
+                <header>
+                  <h2>选择目标客户端</h2>
+                  <label>
+                    原连接
+                    <select value={source} disabled={!!busy} onChange={(e) => fromClient(e.target.value)}>
+                      {['未指定', ...clients, '未连接 VPN', '其他'].map((c) => (
+                        <option key={c}>{c}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="secondary" disabled={!!busy} onClick={() => rescan((n) => n + 1)}>
+                    刷新状态
+                  </button>
+                </header>
+                {step !== 0 && (
+                  <div className="six-progress">
+                    <div>{step < 0 ? '切换未完成，请查看下方记录' : steps[step - 1]}</div>
+                    <progress max={7} value={Math.max(step, 0)} />
+                    {busy && step > 0 && step < 4 && (
+                      <button
+                        className="secondary"
+                        onClick={() => {
+                          stopping.current = true;
+                          void invoke('stop_switch').catch(() => setError('无法停止当前操作。'));
+                          setBusy('正在完成当前步骤，已请求停止后续切换…');
+                        }}
+                      >
+                        停止后续切换
+                      </button>
+                    )}
+                    {pendingEvent && step >= 6 && (
+                      <>
+                        <p>
+                          已请求打开 {pendingEvent.target}
+                          ，请完成登录、选线并验证目标服务。公网检测无法确认企业服务可用。
+                        </p>
+                        <button className="secondary" disabled={!!busy} onClick={() => run('check', true)}>
+                          已登录，复测并归档
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
                 <div className="v-clients">
                   {clients.map((name) => {
                     const st = states.find((x) => x[0] === name);
@@ -434,7 +643,10 @@ export function NetworkRecovery({
                         className="v-row secondary"
                         disabled={!!busy}
                         aria-pressed={target === name}
-                        onClick={() => setTarget(name)}
+                        onClick={() => {
+                          setTarget(name);
+                          progress(0);
+                        }}
                       >
                         <AppWindow size={17} />
                         {name}
@@ -451,13 +663,20 @@ export function NetworkRecovery({
                     aria-label="目标客户端"
                     value={target}
                     disabled={!!busy}
-                    onChange={(e) => setTarget(e.target.value)}
+                    onChange={(e) => {
+                      setTarget(e.target.value);
+                      progress(0);
+                    }}
                   >
                     {clients.map((name) => (
                       <option key={name}>{name}</option>
                     ))}
                   </select>
-                  <button className="primary" disabled={!!busy} onClick={() => ask('switch')}>
+                  <button
+                    className="primary"
+                    disabled={!!busy || states.some((s) => s[0] === target && !s[1])}
+                    onClick={() => ask('switch')}
+                  >
                     检查并切换
                   </button>
                 </header>
@@ -469,6 +688,40 @@ export function NetworkRecovery({
             )}
             {panel === 'baseline' && (
               <>
+                <div className="v-row six-scenes">
+                  <b>网络场景</b>
+                  <select
+                    disabled={!!busy}
+                    value={profile}
+                    onChange={(e) => {
+                      setProfile(+e.target.value);
+                      setResult(undefined);
+                      setTime('');
+                      setOptions([]);
+                      expire(true);
+                      setPoints([]);
+                    }}
+                  >
+                    {names.map((n, i) => (
+                      <option key={i} value={i}>
+                        {n || '场景 ' + (i + 1)}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    disabled={!!busy}
+                    aria-label="场景名称"
+                    maxLength={20}
+                    value={names[profile]}
+                    onChange={(e) => {
+                      const next = names.slice();
+                      next[profile] = e.target.value;
+                      setNames(next);
+                      localStorage.setItem('roc:scenes', JSON.stringify(next));
+                    }}
+                  />
+                  <small>名称仅保存在本机</small>
+                </div>
                 <header>
                   <h2>
                     {result?.baseline
@@ -532,7 +785,11 @@ export function NetworkRecovery({
                         {key === 'dns' ? '还原 DNS' : '关闭 ' + key + ' 代理'}
                       </label>
                     ))}
-                    <button className="primary" disabled={!!busy || !options.length} onClick={() => ask('restore')}>
+                    <button
+                      className="primary"
+                      disabled={!!busy || !options.length || stale || !result?.revision}
+                      onClick={() => ask('restore')}
+                    >
                       恢复所选项
                     </button>
                   </footer>
@@ -584,12 +841,30 @@ export function NetworkRecovery({
               : '将退出 NICE、TAG 和 TAGv2，并请求断开 Tunnelblick 的全部连接。下载和远程工作可能中断。'}
           {pending === 'deep' && '将申请管理员权限关闭再打开 Wi-Fi，重连可能需要手动选择网络。'}
         </p>
+        {pending === 'restore' && (
+          <>
+            <p>
+              {names[profile]} · 将恢复 {options.map((k) => (k === 'dns' ? 'Wi-Fi DNS' : k + ' 代理')).join('、')}
+              。完成后将重新检测。
+            </p>
+            {result?.preview
+              ?.filter((v) => options.includes(v.split('|')[0]))
+              .map((v) => (
+                <p key={v}>{v.split('|')[1]}</p>
+              ))}
+            <label>
+              <input type="checkbox" checked={agreed} onChange={(e) => agree(e.target.checked)} />
+              我已核对当前网络与基准一致，所选项不受企业管理且允许修改
+            </label>
+          </>
+        )}
         <footer>
           <button className="secondary" onClick={() => confirm.current?.close()}>
             取消
           </button>
           <button
             className="primary"
+            disabled={pending === 'restore' && (!agreed || stale)}
             onClick={() => {
               confirm.current?.close();
               void run(pending);

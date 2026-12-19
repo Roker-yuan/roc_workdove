@@ -22,6 +22,7 @@ pub struct ScreenshotSettings {
     pub folder: Option<PathBuf>,
     pub sound: bool,
     pub copy_feedback: bool,
+    pub history_enabled: bool,
 }
 
 impl Default for ScreenshotSettings {
@@ -33,6 +34,7 @@ impl Default for ScreenshotSettings {
             folder: None,
             sound: false,
             copy_feedback: true,
+            history_enabled: true,
         }
     }
 }
@@ -45,6 +47,7 @@ pub enum CapturePreference {
     Prefix(String),
     Sound(bool),
     CopyFeedback(bool),
+    HistoryEnabled(bool),
     ClearFolder,
 }
 
@@ -78,6 +81,7 @@ pub async fn set_screenshot_preference(
         }
         CapturePreference::Sound(value) => updated.sound = value,
         CapturePreference::CopyFeedback(value) => updated.copy_feedback = value,
+        CapturePreference::HistoryEnabled(value) => updated.history_enabled = value,
         CapturePreference::ClearFolder => updated.folder = None,
     }
     let previous = shortcut(&current.shortcut)?;
@@ -99,6 +103,12 @@ pub async fn set_screenshot_preference(
         let _ = app.global_shortcut().register(previous);
     }
     saved?;
+    if !updated.history_enabled {
+        use tauri::{Emitter, Manager};
+        app.state::<crate::screenshots::Screenshots>()
+            .forget_history();
+        let _ = app.emit_to("main", "shot-history-changed", ());
+    }
     Ok(updated)
 }
 
