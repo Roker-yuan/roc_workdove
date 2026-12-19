@@ -71,6 +71,21 @@ pub fn fields(text: &str) -> Vec<Field> {
         .collect()
 }
 
+// Query the OS sequence number before requesting potentially large clipboard data.
+pub fn sequence() -> Option<i64> {
+    #[cfg(target_os = "macos")]
+    { Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as i64) }
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" { fn GetClipboardSequenceNumber() -> u32; }
+        let count = unsafe { GetClipboardSequenceNumber() };
+        (count != 0).then_some(count as i64)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    { None }
+}
+
 pub fn read() -> String {
     let Ok(clipboard) = ClipboardContext::new() else {
         return String::new();

@@ -70,6 +70,8 @@ pub struct Records {
     pub trash: Vec<Trashed>,
     #[serde(default)]
     pub pin_favorites: Vec<PinFavorite>,
+    #[serde(default)]
+    pub quick_notes: Vec<crate::quick_notes::QuickNote>,
 }
 
 impl Default for Records {
@@ -83,6 +85,7 @@ impl Default for Records {
             }],
             trash: Vec::new(),
             pin_favorites: Vec::new(),
+            quick_notes: Vec::new(),
         }
     }
 }

@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { KeyRound, PanelLeftClose, PanelLeftOpen, Pin, Scan, Settings } from 'lucide-react';
+import { HeartPulse, KeyRound, NotebookPen, PanelLeftClose, PanelLeftOpen, Pin, Scan, Settings } from 'lucide-react';
 import logo from '../src-tauri/icons/icon.png';
 import './style.css';
 import { VaultWorkspace, type VaultData } from './VaultWorkspace';
@@ -15,9 +15,11 @@ import { ScreenshotOverlay } from './ScreenshotOverlay';
 import { ScreenshotFloat } from './ScreenshotFloat';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
 import { AppUpdateDialog, AppUpdates, useAppUpdates } from './AppUpdates';
+import { QuickNotes } from './QuickNotes';
+import { NetworkRecovery } from './NetworkRecovery';
 import './themes.css';
 
-type Tab = 'pins' | 'screenshots' | 'vault' | 'settings';
+type Tab = 'pins' | 'screenshots' | 'notes' | 'vault' | 'network' | 'settings';
 type Status = SettingsStatus & VaultData;
 
 const desktop = '__TAURI_INTERNALS__' in window;
@@ -27,12 +29,14 @@ const empty: Status = {
   appVersion: '', dataDirectory: '', backupFolder: '', backgroundImage: null,
   settings: { autoPin: false, browserEnabled: false, appearance: 'gold_noir', lockMinutes: 10, clipboardSeconds: 30 }, entries: [], spaces: [], trash: [], trashVerified: false,
 };
+const mac = navigator.platform.toLowerCase().includes('mac');
 const sections = [
   { tab: 'pins', text: '便签', icon: Pin },
   { tab: 'screenshots', text: '截图', icon: Scan },
+  { tab: 'notes', text: '随手记', icon: NotebookPen },
   { tab: 'vault', text: '账号保险库', icon: KeyRound },
+  ...(mac ? [{ tab: 'network', text: '网络急救箱', icon: HeartPulse }] as const : []),
 ] as const;
-const mac = navigator.platform.toLowerCase().includes('mac');
 const railPreferenceKey = 'workdove:rail-collapsed';
 
 function useNativeEvent<T>(name: string, update: (value: T) => void) {
@@ -52,6 +56,7 @@ function message(error: unknown) {
 
 function App() {
   const [tab, setTab] = useState<Tab>('pins');
+  const [notesVisited, setNotesVisited] = useState(false);
   const [railCollapsed, setRailCollapsed] = useState(() => {
     try { return localStorage.getItem(railPreferenceKey) === 'true'; }
     catch { return false; }
@@ -67,6 +72,7 @@ function App() {
   const lookAndFeel = mac ? 'Option' : 'Alt';
 
   useNativeEvent<Status>('vault-changed', setStatus);
+  useNativeEvent<string>('note-save-error', setNotice);
   useNativeEvent('screenshot-copied', () => setNotice('截图已复制'));
   useNativeEvent('open-pin-vault', () => setTab('vault'));
   useEffect(() => {
@@ -134,7 +140,7 @@ function App() {
       <nav id="workspace-navigation" aria-label="工作区">{sections.map(section =>
         <button key={section.tab} className="nav-item" aria-label={section.text}
           title={railCollapsed ? section.text : undefined} aria-current={section.tab === tab ? 'page' : undefined}
-          onClick={() => { setTab(section.tab); setNotice(''); }}>
+          onClick={() => { if (section.tab === 'notes') setNotesVisited(true); setTab(section.tab); setNotice(''); }}>
           <section.icon size={17} strokeWidth={1.8}/><span className="rail-label">{section.text}</span>
         </button>
       )}
@@ -144,7 +150,7 @@ function App() {
         </button>
       </nav>
     </aside>
-    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' ? (status.unlocked ? "main vault-main" : "main vault-access-main") : tab === 'settings' ? "main settings-main" : tab === 'screenshots' ? "main screenshot-main" : "main"}>
+    <main className={tab === 'pins' ? "main pin-main" : tab === 'vault' ? (status.unlocked ? "main vault-main" : "main vault-access-main") : tab === 'notes' ? (status.unlocked ? "main quick-notes-main" : "main vault-access-main") : tab === 'network' ? 'main' : tab === 'settings' ? "main settings-main" : "main screenshot-main"}>
       {notice && <p className="notice" role="status">{notice}</p>}
       {tab === 'pins' && <PinWorkspace board={pinBoard} autoPin={status.settings.autoPin}
         toggleAutoPin={setAutoPin} openVault={() => setTab('vault')}
@@ -156,6 +162,9 @@ function App() {
       {tab === 'vault' && (status.unlocked
         ? <VaultWorkspace status={status} clipboardSeconds={status.settings.clipboardSeconds} update={setStatus} lock={() => perform('lock_vault')}/>
         : <VaultAccess exists={status.exists} unlock={unlock}/>)}
+      {notesVisited && status.unlocked && <QuickNotes active={tab === 'notes'} lock={() => void perform('lock_vault')}/>}
+      {tab === 'notes' && !status.unlocked && <VaultAccess exists={status.exists} unlock={unlock} purpose="notes"/>}
+      {mac && <NetworkRecovery active={tab === 'network'}/>}
       {tab === 'settings' && <SettingsPage status={status} update={setStatus} notify={setNotice} chrome={chrome} backgroundUrl={backgroundUrl}
         shortcut={lookAndFeel + ' + Shift + V'} lock={() => perform('lock_vault')} goToVault={() => setTab('vault')}
         updates={<AppUpdates updates={updates}/>}/>}

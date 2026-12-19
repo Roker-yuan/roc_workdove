@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>网络急救箱需要向 Tunnelblick 发送断开 VPN 连接的请求。</string>
+</dict></plist>

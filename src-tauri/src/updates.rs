@@ -160,7 +160,7 @@ pub async fn install_app_update(
         .map_err(|error| error_message(error, "下载更新失败，请重试。"))?;
 
     let _ = progress.send(Progress::Installing);
-    lock(&app);
+    lock(&app)?;
     tauri::async_runtime::spawn_blocking(move || candidate.install(bytes))
         .await
         .map_err(|_| "安装更新失败，请重试。".to_owned())?

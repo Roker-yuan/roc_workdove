@@ -2,8 +2,9 @@ import { useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, Eye, EyeOff, LockKeyhole, ShieldCheck } from 'lucide-react';
 import './vault-access.css';
 
-export function VaultAccess({ exists, unlock }: {
+export function VaultAccess({ exists, unlock, purpose = 'accounts' }: {
   exists: boolean;
+  purpose?: 'accounts' | 'notes';
   unlock: (password: string, confirmation: string) => Promise<void>;
 }) {
   const [visible, setVisible] = useState(false);
@@ -38,7 +39,7 @@ export function VaultAccess({ exists, unlock }: {
     <header className="vault-access-heading">
       <h1 id="vault-access-title">{heading}</h1>
       <p className="muted" id="vault-access-description">{exists
-        ? '输入主密码，继续访问已保存的账号。'
+        ? `输入主密码，继续访问已保存的${purpose === 'notes' ? '随手记' : '账号'}。`
         : '设置至少 6 个字符的主密码，丢失后无法找回。'}</p>
     </header>
     <form className="vault-access-form" aria-describedby="vault-access-description" aria-busy={busy} onSubmit={submit}>
@@ -67,6 +68,6 @@ export function VaultAccess({ exists, unlock }: {
         {!busy && <ArrowRight size={16} aria-hidden="true"/>}
       </button>
     </form>
-    <footer className="vault-access-footer"><ShieldCheck size={15} aria-hidden="true"/>账号数据加密保存在本机</footer>
+    <footer className="vault-access-footer"><ShieldCheck size={15} aria-hidden="true"/>{purpose === 'notes' ? '随手记加密保存在本机' : '账号数据加密保存在本机'}</footer>
   </section>;
 }

@@ -9,6 +9,9 @@ mod screenshot_capture;
 mod pin_window;
 mod pins;
 mod preferences;
+mod quick_notes;
+#[cfg(target_os = "macos")]
+mod network_recovery;
 mod updates;
 mod vault;
 mod vault_management;
@@ -48,6 +51,8 @@ struct Inner {
     cards: Vec<Uuid>,
     recent_pins: Vec<Pin>,
     previous_clip: String,
+    clip_sequence: Option<i64>,
+    pending_note: Option<quick_notes::QuickNote>,
     hotkey_available: bool,
     bridge_available: bool,
     pin_placed: bool,
@@ -65,6 +70,7 @@ impl Inner {
     fn lock(&mut self) {
         self.generation += 1;
         self.session = None;
+        self.pending_note = None;
         self.verified_spaces.clear();
         self.verified_admin = false;
         self.pending_import = None;
@@ -151,15 +157,20 @@ fn pin(app: &AppHandle, text: String) -> Result<()> {
     show_pins(app)
 }
 
-fn lock(app: &AppHandle) {
+fn lock(app: &AppHandle) -> Result<()> {
     let desktop = app.state::<Desktop>();
     let mut inner = desktop.state.lock().unwrap();
+    if let Err(error) = quick_notes::flush(&desktop.file(), &mut inner) {
+        let _ = app.emit_to("main", "note-save-error", &error);
+        return Err(error);
+    }
     inner.lock();
     if let Some(window) = app.get_webview_window("pins") {
         let _ = pin_window::keyboard(&window, false);
     }
     pins::emit_board(app, &inner);
     let _ = app.emit_to("main", "vault-changed", desktop.view(&inner));
+    Ok(())
 }
 
 fn show_main(app: &AppHandle) {
@@ -222,6 +233,7 @@ fn auto_pin(window: WebviewWindow, desktop: State<Desktop>, enabled: bool) -> Re
     let mut settings = inner.settings.clone();
     settings.auto_pin = enabled;
     if enabled {
+        inner.clip_sequence = pins::sequence();
         inner.previous_clip = pins::read();
     }
     desktop.settings(&mut inner, settings)?;
@@ -305,8 +317,7 @@ async fn unlock(
 #[tauri::command]
 fn lock_vault(window: WebviewWindow, app: AppHandle) -> Result<()> {
     from(&window, "main")?;
-    lock(&app);
-    Ok(())
+    lock(&app)
 }
 
 fn background(app: AppHandle) {
@@ -329,7 +340,13 @@ fn background(app: AppHandle) {
                 )
             };
             if expired {
-                lock(&app);
+                if lock(&app).is_err() {
+                    // Never leave an expired vault open when storage fails.
+                    let mut inner = desktop.state.lock().unwrap();
+                    inner.lock();
+                    pins::emit_board(&app, &inner);
+                    let _ = app.emit_to("main", "vault-changed", desktop.view(&inner));
+                }
             }
             if !auto {
                 continue;
@@ -337,6 +354,11 @@ fn background(app: AppHandle) {
             let main = app.clone();
             let _ = app.run_on_main_thread(move || {
                 let desktop = main.state::<Desktop>();
+                if let Some(sequence) = pins::sequence() {
+                    let mut inner = desktop.state.lock().unwrap();
+                    if inner.clip_sequence == Some(sequence) { return; }
+                    inner.clip_sequence = Some(sequence);
+                }
                 let text = pins::read();
                 {
                     let mut inner = desktop.state.lock().unwrap();
@@ -473,8 +495,8 @@ fn main() {
                     }
                     "start-capture" => screenshot_capture::launch(app),
                     "stop-capture" => { screenshot_capture::stop_scroll(app); }
-                    "lock" => lock(app),
-                    "quit" => app.exit(0),
+                    "lock" => { if lock(app).is_err() { show_main(app); } }
+                    "quit" => { if lock(app).is_ok() { app.exit(0); } else { show_main(app); } }
                     _ => {}
                 })
                 .build(app)?;
@@ -497,13 +519,21 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if window.label() == "main" {
-                    lock(window.app_handle());
+                    if lock(window.app_handle()).is_err() { return; }
                 }
                 let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
             state,
+            #[cfg(target_os = "macos")]
+            network_recovery::network_recovery,
+            #[cfg(target_os = "macos")]
+            network_recovery::save_network_log,
+            quick_notes::stage_quick_note,
+            quick_notes::list_quick_notes,
+            quick_notes::reveal_quick_note,
+            quick_notes::change_quick_note,
             updates::check_app_update,
             updates::install_app_update,
             pins::pin_board,
@@ -560,6 +590,11 @@ fn main() {
             vault_transfer::vault_export,
             vault_transfer::vault_copy_export_key
         ])
-        .run(tauri::generate_context!())
-        .expect("无法启动 ROC Dove");
+        .build(tauri::generate_context!())
+        .expect("无法启动 ROC Dove")
+        .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+                if lock(app).is_err() { api.prevent_exit(); show_main(app); }
+            }
+        });
 }
