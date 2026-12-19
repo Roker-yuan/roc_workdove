@@ -1,17 +1,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
-mod screenshots;
-mod screenshot_ocr;
-mod screenshot_settings;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-mod screenshot_capture;
+#[cfg(target_os = "macos")]
+mod network_recovery;
 mod pin_window;
 mod pins;
 mod preferences;
 mod quick_notes;
-#[cfg(target_os = "macos")]
-mod network_recovery;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod screenshot_capture;
+mod screenshot_ocr;
+mod screenshot_settings;
+mod screenshots;
 mod updates;
 mod vault;
 mod vault_management;
@@ -188,6 +188,23 @@ fn state(window: WebviewWindow, desktop: State<Desktop>) -> Result<Value> {
 }
 
 #[tauri::command]
+fn vault_seconds_left(window: WebviewWindow, desktop: State<Desktop>) -> Result<u64> {
+    from(&window, "main")?;
+    let inner = desktop.state.lock().unwrap();
+    Ok(inner
+        .expires
+        .and_then(|t| t.duration_since(SystemTime::now()).ok())
+        .unwrap_or_default()
+        .as_secs())
+}
+
+#[tauri::command]
+fn create_pin(window: WebviewWindow, app: AppHandle, text: String) -> Result<()> {
+    from(&window, "main")?;
+    pin(&app, text)
+}
+
+#[tauri::command]
 fn pin_clipboard(window: WebviewWindow, app: AppHandle) -> Result<()> {
     from(&window, "main")?;
     pin(&app, pins::read())
@@ -356,7 +373,9 @@ fn background(app: AppHandle) {
                 let desktop = main.state::<Desktop>();
                 if let Some(sequence) = pins::sequence() {
                     let mut inner = desktop.state.lock().unwrap();
-                    if inner.clip_sequence == Some(sequence) { return; }
+                    if inner.clip_sequence == Some(sequence) {
+                        return;
+                    }
                     inner.clip_sequence = Some(sequence);
                 }
                 let text = pins::read();
@@ -392,7 +411,15 @@ fn main() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    let capture = app.state::<Desktop>().state.lock().unwrap().settings.capture.shortcut.clone();
+                    let capture = app
+                        .state::<Desktop>()
+                        .state
+                        .lock()
+                        .unwrap()
+                        .settings
+                        .capture
+                        .shortcut
+                        .clone();
                     if screenshot_capture::shortcut(&capture).is_ok_and(|key| *shortcut == key) {
                         screenshot_capture::launch(app);
                         return;
@@ -472,11 +499,24 @@ fn main() {
             let open = MenuItem::with_id(app, "open", "打开 ROC Dove", true, None::<&str>)?;
             let pin_item = MenuItem::with_id(app, "pin", "置顶剪贴板", true, None::<&str>)?;
             let show_notes = MenuItem::with_id(app, "show-pins", "显示便笺", true, None::<&str>)?;
-            let start_capture = MenuItem::with_id(app, "start-capture", "桌面截图", true, None::<&str>)?;
-            let stop_capture = MenuItem::with_id(app, "stop-capture", "结束滚动截图", true, None::<&str>)?;
+            let start_capture =
+                MenuItem::with_id(app, "start-capture", "桌面截图", true, None::<&str>)?;
+            let stop_capture =
+                MenuItem::with_id(app, "stop-capture", "结束滚动截图", true, None::<&str>)?;
             let lock_item = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "退出 ROC Dove", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &pin_item, &show_notes, &start_capture, &stop_capture, &lock_item, &exit])?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &open,
+                    &pin_item,
+                    &show_notes,
+                    &start_capture,
+                    &stop_capture,
+                    &lock_item,
+                    &exit,
+                ],
+            )?;
             TrayIconBuilder::new()
                 .icon(if cfg!(target_os = "macos") {
                     Image::from_bytes(include_bytes!("../icons/tray.png"))?
@@ -494,9 +534,21 @@ fn main() {
                         let _ = show_pins(app);
                     }
                     "start-capture" => screenshot_capture::launch(app),
-                    "stop-capture" => { screenshot_capture::stop_scroll(app); }
-                    "lock" => { if lock(app).is_err() { show_main(app); } }
-                    "quit" => { if lock(app).is_ok() { app.exit(0); } else { show_main(app); } }
+                    "stop-capture" => {
+                        screenshot_capture::stop_scroll(app);
+                    }
+                    "lock" => {
+                        if lock(app).is_err() {
+                            show_main(app);
+                        }
+                    }
+                    "quit" => {
+                        if lock(app).is_ok() {
+                            app.exit(0);
+                        } else {
+                            show_main(app);
+                        }
+                    }
                     _ => {}
                 })
                 .build(app)?;
@@ -512,14 +564,18 @@ fn main() {
             }
             if window.label().starts_with(screenshots::FLOAT_PREFIX) {
                 if matches!(event, WindowEvent::Destroyed) {
-                    window.state::<screenshots::Screenshots>().remove_float(window.label());
+                    window
+                        .state::<screenshots::Screenshots>()
+                        .remove_float(window.label());
                 }
                 return;
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 if window.label() == "main" {
-                    if lock(window.app_handle()).is_err() { return; }
+                    if lock(window.app_handle()).is_err() {
+                        return;
+                    }
                 }
                 let _ = window.hide();
             }
@@ -537,6 +593,16 @@ fn main() {
             updates::check_app_update,
             updates::install_app_update,
             pins::pin_board,
+            create_pin,
+            vault_seconds_left,
+            pins::discard_pin,
+            screenshot_capture::capture_from_workspace,
+            screenshots::shot_history,
+            screenshots::shot_history_action,
+            #[cfg(target_os = "macos")]
+            network_recovery::latency_sample,
+            #[cfg(target_os = "macos")]
+            network_recovery::client_states,
             pin_clipboard,
             open_pins,
             screenshots::read_screenshot_clipboard,
@@ -593,8 +659,14 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("无法启动 ROC Dove")
         .run(|app, event| {
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                if lock(app).is_err() { api.prevent_exit(); show_main(app); }
+            if let tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+            {
+                if lock(app).is_err() {
+                    api.prevent_exit();
+                    show_main(app);
+                }
             }
         });
 }

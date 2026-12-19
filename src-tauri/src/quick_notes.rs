@@ -102,12 +102,18 @@ pub(crate) fn flush(file: &std::path::Path, inner: &mut crate::Inner) -> Result<
 
 #[tauri::command]
 pub fn list_quick_notes(
+    titles_only: Option<bool>,
     window: WebviewWindow,
     desktop: State<Desktop>,
 ) -> Result<serde_json::Value> {
     from(&window, "main")?;
     let inner = desktop.state.lock().unwrap();
     let records = &inner.session.as_ref().ok_or(LOCKED)?.records;
+    if titles_only == Some(true) {
+        return Ok(serde_json::Value::Array(records.quick_notes.iter()
+            .filter(|n| !n.sensitive && !inner.pending_note.as_ref().is_some_and(|d| d.id==n.id && d.sensitive))
+            .map(|n|serde_json::json!({"id":n.id,"title":n.title,"updated":n.updated,"sensitive":false})).collect()));
+    }
     let previews: Vec<_> = records.quick_notes.iter().map(QuickNote::preview).collect();
     serde_json::to_value(previews).map_err(|error| error.to_string())
 }

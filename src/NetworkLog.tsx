@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect,useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Copy, Download, FileText, X } from 'lucide-react';
 
@@ -9,12 +9,12 @@ const symptoms = ['未指定', '连接超时', '显示已连接但无法访问',
 function loadRecords(): string[] {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? '[]');
-    if (Array.isArray(saved)) return saved.filter(item => typeof item === 'string').slice(-20);
+    if (Array.isArray(saved)) return saved.filter(item => typeof item === 'string').slice(-50);
   } catch { /* Keep the report usable if local storage is unavailable. */ }
   return [];
 }
 
-export function useNetworkLog() {
+export function useNetworkLog(limit:number) {
   const [records, setRecords] = useState(loadRecords);
   const [warning, setWarning] = useState('');
   const current = useRef(records);
@@ -33,11 +33,11 @@ export function useNetworkLog() {
     const rows = [...current.current];
     if (append && rows.length) rows[rows.length - 1] += '\n\n' + record;
     else rows.push(record);
-    store(rows.slice(-20));
+    store(rows.slice(-limit));
   }, clear: () => store([]) };
 }
 
-export function NetworkLog({ records, clear, busy }: { records: string[]; clear: () => void; busy: boolean }) {
+export function NetworkLog({ records, clear, busy,pick }: {pick?:{index:number}; records: string[]; clear: () => void; busy: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [source, setSource] = useState(clients[0]);
   const [target, setTarget] = useState(clients[0]);
@@ -46,6 +46,7 @@ export function NetworkLog({ records, clear, busy }: { records: string[]; clear:
   const [saving, setSaving] = useState(false);
   const [count, setCount] = useState(0);
   const [confirm, setConfirm] = useState(false);
+  useEffect(()=>{if(pick){setFeedback('');setConfirm(false);setCount(pick.index);dialog.current?.showModal()}},[pick]);
   const text = ['ROC Dove · 网络诊断', '切换路径：' + source + ' → ' + target, '故障现象：' + symptom,
     '', (count < 0 ? records : [records[records.length - count - 1]]).join('\n\n')].join('\n');
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type Re
 import { invoke } from '@tauri-apps/api/core';
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronRight, Copy, ExternalLink, Eye, EyeOff, Folder, History,
-  FolderInput, KeyRound, LockKeyhole, Pencil, Plus, Search, Share2, SlidersHorizontal, Trash2, WandSparkles, X,
+  FolderInput, KeyRound, LockKeyhole, Pencil, Plus, Search, Share2, Star, SlidersHorizontal, Trash2, WandSparkles, X,
 } from 'lucide-react';
 import { VaultTransfer } from './VaultTransfer';
 
@@ -64,6 +64,21 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
   const [spaceId, setSpaceId] = useState(PUBLIC);
   const [entryId, setEntryId] = useState('');
   const [query, setQuery] = useState('');
+  const [stars,setStars]=useState<string[]>(()=>{
+    try{const ids=JSON.parse(localStorage.getItem('roc:starred')||'[]');return Array.isArray(ids)?ids:[]}catch{return []}
+  });
+  const [seconds,setSeconds]=useState<number>();
+  useEffect(()=>{
+    let live=true;
+    function refresh(){void invoke<number>('vault_seconds_left').then(s=>{if(live)setSeconds(s)}).catch(()=>{})}
+    refresh();const timer=setInterval(refresh,5000);
+    return ()=>{live=false;clearInterval(timer)}
+  },[]);
+  function toggleStar(id:string){
+    const next=stars.includes(id)?stars.filter(x=>x!==id):[...stars,id];
+    setStars(next);
+    try{localStorage.setItem('roc:starred',JSON.stringify(next))}catch{setNotice('无法保存星标。')}
+  }
   const [sort, setSort] = useState('updated');
   const [strength, setStrength] = useState('all');
   const [filters, showFilters] = useState(false);
@@ -82,7 +97,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
   const entries = status.entries.filter(entry => entry.space === space?.id
     && (!search || [entry.title, entry.url, entry.username, entry.notes].some(value => value.toLocaleLowerCase().includes(search)))
     && (strength === 'all' || entry.strength === Number(strength)))
-    .sort((a, b) => sort === 'name' ? a.title.localeCompare(b.title, 'zh-CN')
+    .sort((a, b) => sort==='star' ? Number(stars.includes(b.id))-Number(stars.includes(a.id))||b.updated-a.updated : sort === 'name' ? a.title.localeCompare(b.title, 'zh-CN')
       : sort === 'strength' ? b.strength - a.strength || b.updated - a.updated
       : sort === 'space' ? 0 : b.updated - a.updated);
   const selected = entries.find(entry => entry.id === entryId) ?? entries[0];
@@ -101,7 +116,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
         event.preventDefault();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k' && !dialog && searchRef.current) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'f' && !dialog && searchRef.current) {
         event.preventDefault();
         searchRef.current.focus();
       }
@@ -188,7 +203,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
     setDialog(status.trashVerified ? confirm : { kind: 'verify', next: confirm });
   }
 
-  return <section className="vault-workspace" aria-label="保险库管理" data-dragging={drag ? '' : undefined} data-drop-ready={drag?.target ? '' : undefined}>
+  return <><header className="v-row v-title"><h1>账号保险库</h1><small className="green">已解锁{seconds!==undefined&&" · "+(seconds<60?"不到 1":Math.ceil(seconds/60))+" 分钟后自动锁定"}</small><button className="secondary v-end" onClick={lock}>立即锁定</button><button className="primary" disabled={!space||space.locked} onClick={()=>setDialog({kind:'edit'})}><Plus size={16}/>新增账号</button></header><section className="vault-workspace" aria-label="保险库管理" data-dragging={drag ? '' : undefined} data-drop-ready={drag?.target ? '' : undefined}>
     <aside className="vault-spaces">
       <header><h2>空间</h2><Icon label="新建空间" onClick={() => setDialog({ kind: 'space' })}><Plus size={17}/></Icon></header>
       <nav aria-label="保险库空间">
@@ -232,7 +247,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
             <Icon label="新建记录" primary disabled={!space || space.locked} onClick={() => setDialog({ kind: 'edit' })}><Plus size={17}/></Icon>
           </div>
           {filters && !space?.locked && <div className="vault-filters">
-            <label>排序<select value={sort} onChange={event => setSort(event.target.value)}><option value="updated">最近更新</option><option value="name">名称</option><option value="strength">密码强度</option><option value="space">空间内顺序</option></select></label>
+            <label>排序<select value={sort} onChange={event => setSort(event.target.value)}><option value="updated">最近更新</option><option value="star">星标优先</option><option value="name">名称</option><option value="strength">密码强度</option><option value="space">空间内顺序</option></select></label>
             <label>强度<select value={strength} onChange={event => setStrength(event.target.value)}><option value="all">全部</option>{levelNames.map((name, i) => <option key={name} value={i + 1}>{name}</option>)}</select></label>
           </div>}
         </header>
@@ -249,7 +264,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
                 }
                 setEntryId(entry.id);
               }}>
-              <Monogram entry={entry}/><span><strong>{entry.title}</strong><small>{entry.url || entry.username}</small></span><ChevronRight size={15}/>
+              <Monogram entry={entry}/><span><strong>{entry.title}</strong><small>{entry.url || entry.username}</small></span>{stars.includes(entry.id)?<Star size={15} fill="currentColor"/>:<ChevronRight size={15}/>}
             </button>)}
         </div>
         <footer>{entries.length} 条记录</footer>
@@ -257,7 +272,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
       {space?.locked ? <section className="vault-detail vault-placeholder">
         <LockKeyhole size={24}/><h2>{space.name}</h2><p className="muted">验证主密码后即可查看记录。</p>
         <button className="primary" onClick={() => setDialog({ kind: 'verify', space })}>解锁空间</button></section>
-        : selected && space ? <Detail key={selected.id + ':' + selected.updated} entry={selected} space={space} notice={setNotice} clipboardSeconds={clipboardSeconds}
+        : selected && space ? <Detail starred={stars.includes(selected.id)} toggle={()=>toggleStar(selected.id)} key={selected.id + ':' + selected.updated} entry={selected} space={space} notice={setNotice} clipboardSeconds={clipboardSeconds}
           edit={() => setDialog({ kind: 'edit', entry: selected })}
           share={() => {
             const next: Dialog = { kind: 'share', entry: selected };
@@ -317,7 +332,7 @@ export function VaultWorkspace<T extends VaultData>({ status, update, lock, clip
           <option value={item.id} key={item.id} disabled={item.locked}>{item.name}{item.locked ? '（已锁定）' : ''}</option>)}
       </select></label>
     </FormDialog>}
-  </section>;
+  </section></>;
 }
 
 function Icon({ label, onClick, children, disabled, expanded, primary }: { label: string; onClick: () => void; children: ReactNode; disabled?: boolean; expanded?: boolean; primary?: boolean }) {
@@ -375,7 +390,7 @@ function PasswordAge({ changedAt }: { changedAt: number }) {
   </div>;
 }
 
-function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeconds }: { entry: Entry; space: Space; edit: () => void; move?: () => void; share: () => void; remove: () => void; notice: (text: string) => void; clipboardSeconds: number }) {
+function Detail({ starred,toggle,entry, space, edit, move, share, remove, notice, clipboardSeconds }: { starred:boolean;toggle:()=>void;entry: Entry; space: Space; edit: () => void; move?: () => void; share: () => void; remove: () => void; notice: (text: string) => void; clipboardSeconds: number }) {
   const [shown, setShown] = useState<{ key: string; value: string }>();
   const [historyOpen, setHistoryOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -415,7 +430,7 @@ function Detail({ entry, space, edit, move, share, remove, notice, clipboardSeco
 
   return <section className="vault-detail">
     <header className="vault-detail-heading"><Monogram entry={entry}/><div><h2>{entry.title}</h2>
-      <span className="vault-space-tag">{space.protected && <LockKeyhole size={12}/>} {space.name}</span></div></header>
+      <span className="vault-space-tag">{space.protected && <LockKeyhole size={12}/>} {space.name}</span></div><button className="icon v-end" title={starred?'取消星标':'添加星标'} aria-pressed={starred} onClick={toggle}><Star size={17} fill={starred?'currentColor':'none'}/></button></header>
     <div className="vault-detail-actions">
       <button className="primary" disabled={!entry.url} onClick={() => void field('open')}><ExternalLink size={15}/>打开网站</button>
       <button className="secondary" onClick={edit}><Pencil size={15}/>编辑记录</button>

@@ -28,6 +28,7 @@ pub struct Report {
     gateway: String,
     system: String,
     domestic: String,
+    comparison: Vec<(String, String, String)>,
     diff: Vec<String>,
     restore: Vec<String>,
     baseline: Option<u64>,
@@ -311,6 +312,7 @@ fn execute(mode: Mode, flush: bool, target: &str, options: &[String], file: &Pat
         gateway: health::gateway(),
         system,
         domestic,
+        comparison: vec![],
         diff: vec![],
         restore: vec![],
         baseline: None,
@@ -361,4 +363,45 @@ pub async fn save_network_log(window: tauri::WebviewWindow, text: String) -> Res
     }
     std::fs::write(path, text).map_err(|_| "保存失败，请选择其他位置。")?;
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn latency_sample(window: tauri::WebviewWindow) -> Result<Option<f64>, String> {
+    crate::from(&window, "main")?;
+    tauri::async_runtime::spawn_blocking(|| {
+        let text = run(
+            "/sbin/ping",
+            &["-n", "-c", "1", "-W", "900", "-t", "2", "223.5.5.5"],
+        )?;
+        text.split("time=")
+            .nth(1)?
+            .split_whitespace()
+            .next()?
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.)
+    })
+    .await
+    .map_err(|_| "延迟采样失败。".into())
+}
+
+#[tauri::command]
+pub fn client_states(
+    window: tauri::WebviewWindow,
+) -> Result<Vec<(&'static str, bool, bool)>, String> {
+    crate::from(&window, "main")?;
+    let workspace = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    Ok(["NICE 网络", "TAG", "TAGv2", "Tunnelblick", "TrustAgent"]
+        .into_iter()
+        .filter_map(|name| {
+            let id = target_id(name)?;
+            Some((
+                name,
+                workspace
+                    .URLForApplicationWithBundleIdentifier(&NSString::from_str(id))
+                    .is_some(),
+                running(id),
+            ))
+        })
+        .collect())
 }

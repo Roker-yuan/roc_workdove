@@ -75,7 +75,7 @@
   color-scheme: dark;
   background: var(--workspace-base);
 }
-.workspace[data-appearance="silver_mist"] {
+.workspace:is([data-appearance="silver_mist"],[data-appearance="paper"]) {
   color-scheme: light;
   --accent-on: #fff;
   --accent-hover: #17415b;

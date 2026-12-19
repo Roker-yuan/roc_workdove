@@ -5,10 +5,14 @@ import { Archive, ExternalLink, FolderOpen, Globe, Image as ImageIcon, Info, Loc
 import logo from '../src-tauri/icons/icon.png';
 import './settings.css';
 
+import {sections,mac,type UI,type Tab} from './Workspace';
+import {SlidersHorizontal,Keyboard,Scan,HeartPulse,NotebookPen} from 'lucide-react';
 const themes = [
-  { value: 'gold_noir', label: '金曜黑', description: '暖金与炭黑' },
+  {value:'obsidian',label:'曜石黑',description:'石墨与雾蓝'},
+  {value:'paper',label:'极简白',description:'瓷白与靛蓝'},
+  { value: 'gold_noir', label: '黑金典藏', description: '暖金与炭黑' },
   { value: 'deep_ocean', label: '深海蓝', description: '深蓝与冷光' },
-  { value: 'forest', label: '森林绿', description: '松绿与柔光' },
+  { value: 'forest', label: '松林绿', description: '松绿与柔光' },
   { value: 'rose_dusk', label: '暮玫瑰', description: '暗紫与玫瑰粉' },
   { value: 'silver_mist', label: '银雾浅', description: '浅银灰与雾光' },
 ] as const;
@@ -33,7 +37,7 @@ export type SettingsStatus = {
   };
 };
 
-type Section = 'general' | 'browser' | 'data' | 'about';
+
 
 function Card({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return <section className="card settings-card">
@@ -66,11 +70,12 @@ export function ChromeConnection({ enabled, available, busy, change, openFolder 
   </Card>;
 }
 
-export function SettingsPage<T extends SettingsStatus>({ status, update, notify, chrome, shortcut, lock, goToVault, backgroundUrl, updates }: {
+export function SettingsPage<T extends SettingsStatus>({ start,ui,changeUI,skin,capture,status, update, notify, chrome, shortcut, lock, goToVault, backgroundUrl, updates }: {
+  start:string; ui:UI; changeUI:(part:Partial<UI>)=>void; skin:Appearance; capture:ReactNode;
   status: T; update: (status: T) => void; notify: (message: string) => void;
   chrome: ReactNode; backgroundUrl?: string; shortcut: string; lock: () => void; goToVault: () => void; updates: ReactNode;
 }) {
-  const [section, setSection] = useState<Section>('general');
+  const [section, setSection] = useState(start);
   const [busy, setBusy] = useState(false);
   const [restore, setRestore] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -80,7 +85,7 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
   }, [restore]);
   const settings = status.settings;
   const tabs = [
-    ['general', '通用'], ['browser', '浏览器连接'], ['data', '数据管理'], ['about', '关于'],
+    ['general','外观与主题',Palette],['common','通用',SlidersHorizontal],['shortcuts','快捷键',Keyboard],['pin','便签',Pin],['notes','随手记',NotebookPen],['capture','截图',Scan],['security','保险库安全',ShieldCheck],...(mac?[['network','网络急救箱',HeartPulse]] as const:[]),['browser','浏览器连接',Globe],['data','数据管理',Archive],['about','关于',Info],
   ] as const;
 
   async function perform<TValue>(command: string, args: Record<string, unknown> = {}, done?: (value: TValue) => void) {
@@ -117,21 +122,24 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
     <header className="settings-heading">
       <h1>设置</h1>
       <nav className="settings-tabs" aria-label="设置分类">
-        {tabs.map(([id, label]) => <button key={id} aria-pressed={section === id}
-          onClick={() => setSection(id)}>{label}</button>)}
+        {tabs.map(([id, label,Icon]) => <button key={id} aria-pressed={section === id}
+          onClick={() => setSection(id)}><Icon size={15}/>{label}</button>)}
       </nav>
     </header>
     <div className="settings-content" key={section} role="region" aria-label="设置内容" tabIndex={0}>
       <div className="settings-content-inner">
         {section === 'general' && <>
-          <Card icon={<Palette size={20}/>} title="外观主题">
+          <Card icon={<Palette size={20}/>} title="外观与主题">
+            <label className="settings-row">跟随系统深浅模式<input className="switch" type="checkbox" checked={ui.follow} onChange={e=>changeUI({follow:e.target.checked,accent:''})}/></label>
             <div className="settings-backgrounds" role="group" aria-label="主题风格">
               {themes.map(({ value, label, description }) => <button key={value} className="settings-swatch"
-                aria-label={label} aria-pressed={settings.appearance === value} disabled={busy} onClick={() => preference('appearance', value)}>
+                aria-label={label} aria-pressed={skin === value} disabled={busy} onClick={() => changeUI({skin:value,follow:false,accent:''})}>
                 <span className="settings-theme-preview" data-appearance={value} aria-hidden="true"/>
                 <strong>{label}</strong><small>{description}</small>
               </button>)}
             </div>
+            <div className="settings-row">强调色<div className="v-row">{['',...(['paper','silver_mist'].includes(skin)?['#2459bf','#7340ba','#007660','#a3451c','#ab315d']:['#86b4ff','#bc9cff','#5dd8b2','#ffbb80','#ff91bc'])].map(color=><button key={color} aria-label={color||'默认颜色'} className="v-accent" style={{background:color||'var(--workspace-base)'}} aria-pressed={ui.accent===color} onClick={()=>changeUI({accent:color})}>{!color&&'↺'}</button>)}</div></div>
+            <label className="settings-row">半透明侧栏与卡片<input type="checkbox" className="switch" checked={ui.glass} onChange={e=>changeUI({glass:e.target.checked})}/></label>
           </Card>
           <Card icon={<ImageIcon size={20}/>} title="自定义应用背景">
             <div className="settings-row settings-image-row">
@@ -146,11 +154,23 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
                 </button>}
               </div>
             </div>
+            {backgroundUrl&&<>{(['blur','shade'] as const).map(k=><label className="settings-row" key={k}>{k==='blur'?'模糊半径':'蒙层浓度'} · {ui[k]}{k==='blur'?'px':'%'}<input type="range" min={0} max={k==='blur'?40:100} value={ui[k]} onChange={e=>changeUI({[k]:+e.target.value})}/></label>)}</>}
             {backgroundUrl && <figure className="settings-image-preview">
               <img src={backgroundUrl} alt="当前背景图预览"/>
               <figcaption>背景铺满主界面，并根据主题调整蒙层，方便阅读文字。</figcaption>
             </figure>}
           </Card>
+        </>}
+        {section==='common'&&<Card icon={<SlidersHorizontal/>} title="通用">
+          <label className="settings-row">工作台称呼<input value={ui.name} maxLength={16} placeholder="你的名字" onChange={e=>changeUI({name:e.target.value})}/></label>
+          <label className="settings-row">启动时打开<select value={ui.start} onChange={e=>changeUI({start:e.target.value as Tab})}>{sections.map(s=><option key={s.tab} value={s.tab}>{s.text}</option>)}</select></label>
+          <label className="settings-row">紧凑布局<input className="switch" type="checkbox" checked={ui.compact} onChange={e=>changeUI({compact:e.target.checked})}/></label>
+        </Card>}
+        {section==='notes'&&<Card icon={<NotebookPen/>} title="随手记"><label className="settings-row">正文字号 · {ui.size} px<input type="range" min="12" max="24" value={ui.size} onChange={e=>changeUI({size:+e.target.value})}/></label></Card>}
+        {section==='network'&&<Card icon={<HeartPulse/>} title="网络急救箱"><label className="settings-row"><span>诊断记录保留上限<small>下次诊断时生效，超出部分从最早的记录开始删除。</small></span><select value={ui.history} onChange={e=>changeUI({history:+e.target.value})}>{[5,10,20,50].map(n=><option key={n} value={n}>{n} 组</option>)}</select></label></Card>}
+        {section==='shortcuts'&&<Card icon={<Keyboard/>} title="快捷键">{[['快速命令','K'],['新建随手记','N'],['置顶剪贴板','Shift V']].map(([name,key])=><div className="settings-row" key={name}>{name}<kbd>{key==='Shift V'?(mac?'Option':'Alt'):(mac?'⌘':'Ctrl')} {key}</kbd></div>)}<button className="secondary" onClick={()=>setSection('capture')}>设置截图快捷键</button></Card>}
+        {section==='capture'&&capture}
+        {section==='pin'&&<>
           <Card icon={<Pin size={20}/>} title="置顶便笺">
             <label className="settings-row"><span><strong>复制后自动置顶</strong><small>新复制的文本会显示在便笺中。</small></span>
               <input className="switch" type="checkbox" checked={settings.autoPin} disabled={busy}
@@ -160,6 +180,8 @@ export function SettingsPage<T extends SettingsStatus>({ status, update, notify,
               <span>{status.hotkeyAvailable ? <kbd>{shortcut}</kbd> : '快捷键已被占用'}</span>
             </div>
           </Card>
+        </>}
+        {section==='security'&&<>
           <Card icon={<ShieldCheck size={20}/>} title="保险库安全">
             <label className="settings-row"><span><strong>自动锁定</strong><small>保险库闲置达到所选时长后锁定。</small></span>
               <select value={settings.lockMinutes} disabled={busy} onChange={event => preference('lock_minutes', Number(event.target.value))}>

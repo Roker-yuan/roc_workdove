@@ -10,7 +10,7 @@ type Position = { x: number; y: number };
 type Rect = { left: number; top: number; right: number; bottom: number };
 type Anchor = { start: Position; handle?: string; rect?: Rect };
 type SelectedArea = { rect: Rect; capture: boolean; preview: ScreenshotPreview; id: number; revision: number };
-type OverlayState = ScreenPreview & { shortcut: string };
+type OverlayState = ScreenPreview & { shortcut: string; mode?: string };
 const corners = ['nw', 'ne', 'sw', 'se'];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(min, max), Math.max(min, value));
 const rectangle = (a: Position, b: Position): Rect => ({
@@ -49,6 +49,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
   const anchor = useRef<Anchor>(undefined);
   const arrowMove = useRef<{ rect: Rect; timer: number }>(undefined);
   const identity = useRef(0);
+  const launched = useRef(false);
   const busyRef = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const backdrop = useRef<HTMLImageElement>(null);
@@ -137,6 +138,18 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
         const preview = await invoke<ScreenshotPreview>('crop_screenshot_region', { selection: selection(rect) });
         const revision = ++identity.current;
         setSelected({ rect, capture: true, preview, id: previous?.id ?? revision, revision });
+        if (!previous && !launched.current) {
+          launched.current = true;
+          if (screen?.mode === 'ocr') {
+            const text = await invoke<string>('recognize_screenshot');
+            if (text.trim()) setRecognized(text); else setNotice('未识别到文字。');
+          } else if (screen?.mode === 'scroll') {
+            setDraft(undefined);
+            setScrolling(true);
+            try { await invoke('begin_scroll_screenshot', { selection: selection(rect) }); }
+            catch (error) { setScrolling(false); throw error; }
+          }
+        }
       } finally { setDraft(undefined); }
     });
   }

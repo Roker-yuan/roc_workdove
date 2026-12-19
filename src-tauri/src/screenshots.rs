@@ -42,6 +42,7 @@ struct Session {
 pub struct Screenshots {
     session: Mutex<Session>,
     busy: AtomicBool,
+    history: Mutex<Vec<Shot>>,
     floats: Mutex<HashMap<String, Arc<RgbaImage>>>,
 }
 
@@ -294,6 +295,7 @@ pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool
             copy_image(DynamicImage::ImageRgba8(picture.as_ref().clone()))?;
             copy_feedback(&app, &settings);
         }
+        remember_shot(&app, &picture);
         if save && settings.sound {
             screenshot_settings::sound(&app);
         }
@@ -306,6 +308,35 @@ pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_is_bounded_and_omits_raw_pixels() {
+        let mut list = Vec::new();
+        for created in 0..14 {
+            push_shot(
+                &mut list,
+                Shot {
+                    id: uuid::Uuid::new_v4(),
+                    created,
+                    width: 1,
+                    height: 1,
+                    thumbnail: String::new(),
+                    pixels: Arc::new(RgbaImage::new(1, 1)),
+                },
+                100,
+            );
+        }
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0].created, 13);
+        assert!(serde_json::to_value(&list[0])
+            .unwrap()
+            .get("pixels")
+            .is_none());
+        let latest = list[0].clone();
+        push_shot(&mut list, latest, 8);
+        assert_eq!(list.len(), 2);
+    }
+
     use image::Rgba;
 
     #[test]
@@ -426,7 +457,9 @@ pub async fn copy_edited_screenshot(
         .capture
         .clone();
     tauri::async_runtime::spawn_blocking(move || {
-        copy_image(decode_edited_png(&png)?)?;
+        let image = decode_edited_png(&png)?;
+        copy_image(image.clone())?;
+        remember_shot(&app, &image.into_rgba8());
         copy_feedback(&app, &settings);
         Ok(())
     })
@@ -477,7 +510,7 @@ pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()>
         if floats.len() >= 8 {
             return Err("最多同时显示 8 张贴图，请先关闭一张。".into());
         }
-        floats.insert(label.clone(), image);
+        floats.insert(label.clone(), image.clone());
     }
     let built = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App("index.html".into()))
         .title("ROC Dove · 截图贴图")
@@ -495,6 +528,7 @@ pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()>
         state.remove_float(&label);
         return Err("无法打开截图贴图。".into());
     }
+    let _task = tauri::async_runtime::spawn_blocking(move || remember_shot(&app, &image));
     Ok(())
 }
 
@@ -551,4 +585,98 @@ pub(crate) fn commit_long(
         frames,
     };
     Ok(display)
+}
+
+// Session-only. Do not write copies of screenshots to the user's disk.
+#[derive(Serialize, Clone)]
+pub struct Shot {
+    id: uuid::Uuid,
+    created: u64,
+    width: u32,
+    height: u32,
+    thumbnail: String,
+    #[serde(skip)]
+    pixels: Arc<RgbaImage>,
+}
+fn remember_shot(app: &AppHandle, image: &RgbaImage) {
+    let max = 64 * 1024 * 1024;
+    if image.len() > max {
+        return;
+    }
+    let scale = (440.0 / image.width() as f64)
+        .min(360.0 / image.height() as f64)
+        .min(1.0);
+    let thumb = imageops::thumbnail(
+        image,
+        ((image.width() as f64 * scale).round() as u32).max(1),
+        ((image.height() as f64 * scale).round() as u32).max(1),
+    );
+    let Ok(thumbnail) = png_data_url(&thumb) else {
+        return;
+    };
+    let shot = Shot {
+        id: uuid::Uuid::new_v4(),
+        created: crate::vault::now(),
+        width: image.width(),
+        height: image.height(),
+        thumbnail,
+        pixels: Arc::new(image.clone()),
+    };
+    let state = app.state::<Screenshots>();
+    let mut list = state.history.lock().unwrap();
+    push_shot(&mut list, shot, max);
+    drop(list);
+    let _ = app.emit_to("main", "shot-history-changed", ());
+}
+
+fn push_shot(list: &mut Vec<Shot>, shot: Shot, max: usize) {
+    list.insert(0, shot);
+    list.truncate(12);
+    while list.iter().map(|v| v.pixels.len()).sum::<usize>() > max {
+        list.pop();
+    }
+}
+
+#[tauri::command]
+pub fn shot_history(window: WebviewWindow, state: State<'_, Screenshots>) -> Result<Vec<Shot>> {
+    from(&window, "main")?;
+    Ok(state.history.lock().unwrap().clone())
+}
+
+#[tauri::command]
+pub async fn shot_history_action(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: Option<uuid::Uuid>,
+    action: String,
+) -> Result<Option<String>> {
+    from(&window, "main")?;
+    let image = {
+        let state = app.state::<Screenshots>();
+        let mut list = state.history.lock().unwrap();
+        if action == "clear" {
+            list.clear();
+            return Ok(None);
+        }
+        let i = list
+            .iter()
+            .position(|s| Some(s.id) == id)
+            .ok_or("该截图已不在记录中。")?;
+        if action == "delete" {
+            list.remove(i);
+            return Ok(None);
+        }
+        list[i].pixels.clone()
+    };
+    tauri::async_runtime::spawn_blocking(move || match action.as_str() {
+        "copy" => {
+            copy_image(DynamicImage::ImageRgba8(image.as_ref().clone()))?;
+            Ok(None)
+        }
+        "ocr" => crate::screenshot_ocr::recognize(&encode(&image)?).map(Some),
+        "preview" => png_data_url(&image).map(Some),
+        _ => Err("不支持的操作。".into()),
+    })
+    .await
+    .map_err(|_| "无法访问截图。".to_string())?
 }

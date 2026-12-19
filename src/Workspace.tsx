@@ -1,0 +1,404 @@
+import { useState, useEffect, useRef, type ReactNode } from 'react';
+import {
+  Activity,
+  ArrowUpRight,
+  ChevronRight,
+  Command,
+  Copy,
+  FileText,
+  HeartPulse,
+  KeyRound,
+  LayoutGrid,
+  LockKeyhole,
+  NotebookPen,
+  Pin,
+  Plus,
+  Scan,
+  Search,
+  Settings2,
+  Wifi,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
+import type { PinBoard } from './PinWorkspace';
+import type { SettingsStatus, Appearance } from './SettingsPage';
+import { displayCaptureShortcut, defaultCapturePreferences } from './ScreenshotWorkspace';
+import logo from '../src-tauri/icons/icon.png';
+export const mac = navigator.platform.toLowerCase().includes('mac');
+export const sections = [
+  { tab: 'home', text: '工作台', icon: LayoutGrid },
+  { tab: 'pins', text: '便签', icon: Pin },
+  { tab: 'notes', text: '随手记', icon: NotebookPen },
+  { tab: 'screenshots', text: '截图', icon: Scan },
+  { tab: 'vault', text: '账号保险库', icon: KeyRound },
+  ...(mac ? ([{ tab: 'network', text: '网络急救箱', icon: HeartPulse }] as const) : []),
+  { tab: 'settings', text: '设置', icon: Settings2 },
+] as const;
+export type Tab = (typeof sections)[number]['tab'];
+export type UI = {
+  skin?: Appearance;
+  follow: boolean;
+  accent: string;
+  glass: boolean;
+  blur: number;
+  shade: number;
+  name: string;
+  start: Tab;
+  size: number;
+  history: number;
+  compact: boolean;
+};
+export const defaults: UI = {
+  follow: false,
+  accent: '',
+  glass: true,
+  blur: 0,
+  shade: 75,
+  name: '',
+  start: 'home',
+  size: 15,
+  history: 20,
+  compact: false,
+};
+export function initialUI(): UI {
+  try {
+    const ui = { ...defaults, ...JSON.parse(localStorage.getItem('roc:ui5') || '{}') };
+    if (!sections.some((s) => s.tab === ui.start)) ui.start = 'home';
+    return ui;
+  } catch {
+    return defaults;
+  }
+}
+export type NoteInfo = { id: string; title: string; updated: number; sensitive: boolean };
+export type NetworkSummary = { title: string; info: string; points: (number | null)[]; bad: boolean };
+type WorkspaceProps = {
+  status: SettingsStatus;
+  board: PinBoard;
+  go: (tab: Tab) => void;
+  action: (type: string) => void;
+  notes: NoteInfo[];
+  summary?: NetworkSummary;
+  ui: UI;
+};
+export function useRecent(active: boolean, unlocked: boolean) {
+  const [list, set] = useState<NoteInfo[]>([]);
+  useEffect(() => {
+    if (!unlocked) {
+      set([]);
+      return;
+    }
+    if (!active) {
+      set([]);
+      return;
+    }
+    let alive = true;
+    void invoke<NoteInfo[]>('list_quick_notes', { titlesOnly: true })
+      .then((notes) => {
+        if (alive)
+          set(
+            notes
+              .filter((n) => !n.sensitive)
+              .map(({ id, title, updated, sensitive }) => ({ id, title, updated, sensitive }))
+              .sort((a, b) => b.updated - a.updated),
+          );
+      })
+      .catch(() => {
+        if (alive) set([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [active, unlocked]);
+  return unlocked ? list : [];
+}
+export function Modal({
+  title,
+  close,
+  children,
+  extra = '',
+}: {
+  title: string;
+  close: () => void;
+  children: ReactNode;
+  extra?: string;
+}) {
+  const el = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    el.current?.showModal();
+  }, []);
+  return (
+    <dialog
+      ref={el}
+      className={'v-modal ' + extra}
+      aria-label={title}
+      onCancel={close}
+      onClick={(e) => {
+        if (e.target === el.current) close();
+      }}
+    >
+      <div>
+        {title && (
+          <header className="v-row">
+            <h2>{title}</h2>
+            <button className="icon v-end" onClick={close} aria-label="关闭">
+              <X size={18} />
+            </button>
+          </header>
+        )}
+        {children}
+      </div>
+    </dialog>
+  );
+}
+export function Tile({ icon: Icon, color = 'blue' }: { icon: LucideIcon; color?: string }) {
+  return (
+    <span className={'v-tile ' + color}>
+      <Icon size={19} />
+    </span>
+  );
+}
+export function Spark({ points }: { points: (number | null)[] }) {
+  const peak = Math.max(10, ...points.map((x) => x || 0)) * 1.12;
+  const pos = (x: number, i: number) => [3 + (i * 354) / Math.max(1, points.length - 1), 95 - (90 * x) / peak];
+  const path = points.map((x, i) => (x === null ? '' : (points[i - 1] == null ? 'M' : 'L') + pos(x, i))).join(' ');
+  return (
+    <svg viewBox="0 0 360 100" preserveAspectRatio="none" className="v-spark" aria-label="延迟趋势">
+      {[10, 50, 90].map((y) => (
+        <path key={y} d={'M0 ' + y + 'H360'} stroke="var(--line)" strokeDasharray="4 4" />
+      ))}
+      <path
+        d={path}
+        stroke="currentColor"
+        strokeWidth="2"
+        vectorEffect="non-scaling-stroke"
+        fill="none"
+        strokeLinejoin="round"
+      />
+      {points.map((v, i) =>
+        v === null ? (
+          <circle key={i} cx={pos(0, i)[0]} cy="95" r="2" fill="var(--warning-ink)" />
+        ) : points[i - 1] == null || i === points.length - 1 ? (
+          <circle key={i} cx={pos(v, i)[0]} cy={pos(v, i)[1]} r="3" fill="currentColor" />
+        ) : null,
+      )}
+    </svg>
+  );
+}
+export function stats(points: (number | null)[]) {
+  const valid = points.filter((x): x is number => x !== null);
+  const mean = valid.reduce((a, b) => a + b, 0) / valid.length;
+  const jitter = valid.slice(1).reduce((sum, n, i) => sum + Math.abs(n - valid[i]), 0) / (valid.length - 1);
+  return [
+    valid.length ? mean.toFixed(1) : '—',
+    valid.length > 1 ? jitter.toFixed(1) : '—',
+    points.length ? (100 - (100 * valid.length) / points.length).toFixed(1) : '—',
+  ];
+}
+const date = (stamp: number) =>
+  new Date(stamp * 1000).toLocaleString('zh-CN', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+export function Home({ status, board, go, action, notes, summary, ui }: WorkspaceProps) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 30000);
+    return () => clearInterval(id);
+  }, []);
+  const h = now.getHours();
+  const quick: [string, string, LucideIcon, string, string][] = [
+    ['新建便签', '写下临时文本', Pin, 'blue', 'newpin'],
+    [
+      '桌面截图',
+      displayCaptureShortcut(status.settings.capture?.shortcut || defaultCapturePreferences.shortcut, mac),
+      Scan,
+      'purple',
+      'capture',
+    ],
+    ['账号保险库', status.unlocked ? '已解锁' : status.exists ? '已锁定' : '尚未创建', KeyRound, 'gold', 'vault'],
+    mac
+      ? ['网络诊断', '检查连接状态', Activity, 'green', 'network']
+      : ['随手记', '打开编辑器', NotebookPen, 'green', 'notes'],
+  ];
+  const active = board.notes.filter((n) => board.activeIds?.includes(n.id));
+  const [mean, , loss] = stats(summary?.points || []);
+  return (
+    <div className="v-home">
+      <section className="v-hero">
+        <div>{now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</div>
+        <h1>
+          {h < 6 ? '夜深了' : h < 12 ? '上午好' : h < 18 ? '下午好' : '晚上好'}
+          {ui.name.trim() ? '，' + ui.name.trim() : ''}
+        </h1>
+        <div className="v-row">
+          <button className="primary" onClick={() => action('newnote')}>
+            <Plus size={16} />
+            新建随手记
+          </button>
+          <button className="secondary" onClick={() => action('palette')}>
+            <Command size={15} />
+            快速命令
+          </button>
+        </div>
+      </section>
+      <div className="v-quick">
+        {quick.map(([title, sub, Icon, color, a]) => (
+          <button key={title} className="card v-row" onClick={() => action(a)}>
+            <Tile icon={Icon} color={color} />
+            <span>
+              {title}
+              <small>{sub}</small>
+            </span>
+            <ChevronRight className="v-end" size={14} />
+          </button>
+        ))}
+      </div>
+      <div className="v-lists">
+        {(['notes', 'pins'] as const).map((tab, i) => (
+          <section key={tab} className="card v-list">
+            <header className="v-row">
+              <h2>{i ? '置顶便签' : '最近随手记'}</h2>
+              <button className="icon v-end" onClick={() => go(tab)}>
+                查看全部
+                <ChevronRight size={13} />
+              </button>
+            </header>
+            {i === 0 ? (
+              notes.length ? (
+                notes.slice(0, 4).map((n, j) => (
+                  <button key={n.id} className="v-row v-item" onClick={() => action('note:' + n.id)}>
+                    <Tile icon={FileText} color={['blue', 'purple', 'green', 'gold'][j]} />
+                    <span>
+                      {n.title || '未命名随手记'}
+                      <small>{date(n.updated)}</small>
+                    </span>
+                    <ChevronRight size={15} className="v-end" />
+                  </button>
+                ))
+              ) : (
+                <button className="v-empty" onClick={() => action(status.unlocked ? 'newnote' : 'notes')}>
+                  {status.unlocked ? <NotebookPen /> : <LockKeyhole />}
+                  {status.unlocked
+                    ? '新建一条随手记'
+                    : status.exists
+                      ? '解锁后查看最近随手记'
+                      : '创建保险库，开始记录'}
+                </button>
+              )
+            ) : active.length ? (
+              active.slice(0, 4).map((p, j) => (
+                <button key={p.id} className="v-row v-item" title="复制原文" onClick={() => action('copy:' + p.id)}>
+                  <Tile icon={Pin} color={['green', 'blue', 'gold', 'purple'][j]} />
+                  <span>
+                    {p.text.trim().split('\n')[0]}
+                    <small>{date(p.pinned_at)}</small>
+                  </span>
+                  <Copy size={15} className="v-end" />
+                </button>
+              ))
+            ) : (
+              <button className="v-empty" onClick={() => action('newpin')}>
+                <Pin />
+                写一张置顶便签
+              </button>
+            )}
+          </section>
+        ))}
+      </div>
+      {mac && (
+        <section className="card v-row v-summary">
+          <Tile icon={Wifi} color={summary?.bad ? 'gold' : 'green'} />
+          <div>
+            <b>{summary?.title || '网络急救箱'}</b>
+            <small>{summary?.info || '查看代理、DNS 和 VPN 隧道状态'}</small>
+          </div>
+          {summary?.points.length ? (
+            <>
+              <div>
+                <small>平均延迟</small>
+                {mean} ms
+              </div>
+              <Spark points={summary.points} />
+              <div>
+                <small>丢包率</small>
+                {loss} %
+              </div>
+            </>
+          ) : null}
+          <button className="secondary v-end" onClick={() => go('network')}>
+            <ArrowUpRight size={15} />
+            查看网络详情
+          </button>
+        </section>
+      )}
+    </div>
+  );
+}
+export function Palette({ board, notes, action, close }: WorkspaceProps & { close: () => void }) {
+  const [q, setQ] = useState(''),
+    [cursor, setCursor] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const commands: [string, string, LucideIcon, string][] = [
+    ['新建随手记', 'newnote', NotebookPen, mac ? '⌘ N' : 'Ctrl N'],
+    ['新建便签', 'newpin', Pin, ''],
+    ['开始截图', 'capture', Scan, ''],
+    ...sections.map((s) => [s.text, s.tab, s.icon, ''] as [string, string, LucideIcon, string]),
+    ...notes.map(
+      (n) =>
+        [n.title || '未命名随手记', 'note:' + n.id, FileText, '随手记'] as [string, string, LucideIcon, string],
+    ),
+    ...board.notes.map(
+      (n) => [n.text.slice(0, 90), 'copy:' + n.id, Copy, '复制便签'] as [string, string, LucideIcon, string],
+    ),
+  ];
+  const filtered = commands.filter((c) => c[0].toLowerCase().includes(q.trim().toLowerCase())).slice(0, 50);
+  useEffect(() => {
+    list.current?.children[cursor]?.scrollIntoView({ block: 'nearest' });
+  }, [cursor]);
+  function choose(a: string) {
+    close();
+    action(a);
+  }
+  return (
+    <Modal title="" close={close} extra="v-palette">
+      <label className="v-row">
+        <Search size={20} />
+        <input
+          autoFocus
+          value={q}
+          placeholder="搜索功能、便签、随手记…"
+          onChange={(e) => {
+            setQ(e.target.value);
+            setCursor(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || !filtered.length) return;
+            if (e.key === 'Enter') choose(filtered[cursor]?.[1] || filtered[0][1]);
+            if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
+              e.preventDefault();
+              setCursor((cursor + (e.key === 'ArrowDown' ? 1 : -1) + filtered.length) % filtered.length);
+            }
+          }}
+        />
+        <kbd>Esc</kbd>
+      </label>
+      <div className="v-commands" ref={list}>
+        {filtered.map(([label, a, Icon, key], j) => (
+          <button key={a} className="v-row" aria-current={j === cursor} onClick={() => choose(a)}>
+            <Icon size={17} />
+            <span>{label}</span>
+            {key && <small className="v-end">{key}</small>}
+          </button>
+        ))}
+        {!filtered.length && <p className="muted">没有匹配项</p>}
+      </div>
+      <footer className="v-row">
+        <img src={logo} width="20" />
+        ROC Dove<kbd className="v-end">↑ ↓</kbd>选择<kbd>↵</kbd>打开
+      </footer>
+    </Modal>
+  );
+}

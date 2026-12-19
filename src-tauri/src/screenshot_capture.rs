@@ -22,6 +22,7 @@ pub struct Scrolling {
     active: AtomicBool,
     snapshot: Mutex<Option<(u32, RgbaImage)>>,
     opening: AtomicBool,
+    workspace_mode: Mutex<Option<String>>,
     return_focus: Mutex<Option<Foreground>>,
 }
 
@@ -96,7 +97,16 @@ pub fn shortcut(key: &str) -> Result<tauri_plugin_global_shortcut::Shortcut> {
     key.parse().map_err(|_| "请选择有效的截图快捷键。".into())
 }
 
-pub async fn open_overlay(app: &AppHandle) -> Result<()> {
+#[tauri::command]
+pub async fn capture_from_workspace(window: WebviewWindow, mode: String) -> Result<()> {
+    from(&window, "main")?;
+    if !matches!(mode.as_str(), "region" | "scroll" | "ocr") {
+        return Err("未知截图模式。".into());
+    }
+    open_overlay(window.app_handle(), Some(mode)).await
+}
+
+pub async fn open_overlay(app: &AppHandle, mode: Option<String>) -> Result<()> {
     if stop_scroll(app) {
         return Ok(());
     }
@@ -104,8 +114,22 @@ pub async fn open_overlay(app: &AppHandle) -> Result<()> {
     if app.get_webview_window(OVERLAY).is_some() || state.opening.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
+    if let Some(mode) = mode {
+        if let Some(main) = app.get_webview_window("main") {
+            if main.hide().is_err() {
+                state.opening.store(false, Ordering::Release);
+                return Err("无法隐藏主窗口。".into());
+            }
+            *state.workspace_mode.lock().unwrap() = Some(mode);
+            let _ = tauri::async_runtime::spawn_blocking(|| {
+                std::thread::sleep(Duration::from_millis(240))
+            })
+            .await;
+        }
+    }
     let result = prepare_overlay(app).await;
     if result.is_err() {
+        restore_workspace(app);
         state.snapshot.lock().unwrap().take();
     }
     state.opening.store(false, Ordering::Release);
@@ -198,7 +222,7 @@ fn show_overlay(window: &WebviewWindow) -> Result<()> {
 pub fn launch(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = open_overlay(&app).await {
+        if let Err(error) = open_overlay(&app, None).await {
             app.dialog()
                 .message(error)
                 .title("ROC Dove · 桌面截图")
@@ -243,7 +267,21 @@ pub async fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
         .map_err(|_| "无法关闭截图。".into())
 }
 
+fn restore_workspace(app: &AppHandle) {
+    if app
+        .state::<Scrolling>()
+        .workspace_mode
+        .lock()
+        .unwrap()
+        .take()
+        .is_some()
+    {
+        crate::show_main(app);
+    }
+}
+
 pub fn clear_overlay(app: &AppHandle) {
+    restore_workspace(app);
     stop_scroll(app);
     app.state::<Scrolling>().snapshot.lock().unwrap().take();
     app.state::<Scrolling>().return_focus.lock().unwrap().take();
@@ -262,6 +300,7 @@ pub fn stop_scroll(app: &AppHandle) -> bool {
 
 #[derive(Serialize)]
 pub struct ScreenPreview {
+    mode: Option<String>,
     monitor: u32,
     preview: Preview,
     shortcut: String,
@@ -283,7 +322,9 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
         let state = app.state::<Scrolling>();
         let snapshot = state.snapshot.lock().unwrap();
         let (id, image) = snapshot.as_ref().ok_or("桌面截图已关闭。")?;
+        let mode = state.workspace_mode.lock().unwrap().clone();
         Ok(ScreenPreview {
+            mode,
             monitor: *id,
             preview: desktop_preview(image)?,
             shortcut: settings.shortcut,

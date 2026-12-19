@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Eye, EyeOff, FileText, LockKeyhole, NotebookPen, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import {lazy,Suspense} from 'react';
+import { Heading1,Bold,Italic,Strikethrough,List,ListChecks,Quote,CodeXml,Maximize2,Minimize2,PenLine, Eye, EyeOff, FileText, LockKeyhole, NotebookPen, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
 import './quick-notes.css';
+
+const NotePreview=lazy(()=>import('./NotePreview'));
 
 type Note = { id: string; title: string; body: string; sensitive: boolean; updated: number };
 type Preview = Omit<Note, 'body'> & { body: string | null };
@@ -12,7 +15,9 @@ function preview(note: Note): Preview {
   return { ...note, body: note.sensitive ? null : note.body };
 }
 
-export function QuickNotes({ active, lock }: { active: boolean; lock: () => void }) {
+export function QuickNotes({ active, lock,request,handled }: { request:string;handled:()=>void; active: boolean; lock: () => void }) {
+  const [focus,setFocus]=useState(false);
+  const [rendered,setRendered]=useState(false);
   const [notes, setNotes] = useState<Preview[]>();
   const [selected, setSelected] = useState<string>();
   const [draft, setDraft] = useState<Note>();
@@ -70,6 +75,7 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
 
   function select(note: Preview) {
     setConcealed(!document.hasFocus());
+    setRendered(false);
     setSelected(note.id);
     setError('');
     const visible = note.body === null ? undefined : { ...note, body: note.body };
@@ -133,13 +139,28 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
     || note.body?.toLocaleLowerCase().includes(query)).sort((a, b) => b.updated - a.updated);
   const changing = busy || dirty;
 
-  return <section className="quick-notes" hidden={!active} aria-label="随手记">
+  useEffect(()=>{
+    if(!active||!request||!notes||changing||operation.current)return;
+    handled();
+    if(request==='newnote')create();
+    else {const note=notes.find(n=>n.id===request.slice(5));if(note)select(note)}
+  },[active,request,notes,changing]);
+  function format(prefix:string,end:string){
+    const el=bodyField.current;
+    if(!el||!draft)return;
+    const a=el.selectionStart,b=el.selectionEnd;
+    const start=end?a:el.value.lastIndexOf('\n',a-1)+1;
+    const content=el.value.slice(start,b)||'文本';
+    const body=el.value.slice(0,start)+prefix+content+end+el.value.slice(b);
+    if(body.length>50000){setError('正文最多 50,000 个字符。');return}
+    edit({body});
+    requestAnimationFrame(()=>{el.focus();el.setSelectionRange(start+prefix.length,start+prefix.length+content.length)});
+  }
+  return <><header className="v-row v-title" hidden={!active}><h1>随手记</h1>
+    <button className="secondary v-end" onClick={()=>setFocus(!focus)}>{focus?<Minimize2 size={16}/>:<Maximize2 size={16}/>}{focus?'退出专注':'专注模式'}</button>
+    <button className="primary" disabled={!notes||changing} onClick={create}><Plus size={16}/>新建随手记</button></header>
+    <section className={'quick-notes'+(focus?' v-focus':'')} hidden={!active} aria-label="随手记">
     <aside className="quick-note-index">
-      <header>
-        <h1>随手记</h1>
-        <button type="button" className="primary" aria-label="新建随手记" title="新建随手记"
-          disabled={!notes || changing} onClick={create}><Plus size={20}/></button>
-      </header>
       <label className="quick-note-search">
         <Search size={17} aria-hidden="true"/>
         <input type="search" aria-label="搜索随手记" placeholder="搜索随手记" value={search}
@@ -163,7 +184,9 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
     <div className="quick-note-detail">
       {current ? <>
         <div className="quick-note-actions">
-          <span className="quick-note-kind">{(draft?.sensitive ?? current.sensitive) ? '敏感随手记' : '普通随手记'}</span>
+          {visible?<div className="v-format v-row">
+            {!rendered&&([['标题',Heading1,'## ',''],['加粗',Bold,'**','**'],['斜体',Italic,'*','*'],['删除线',Strikethrough,'~~','~~'],['列表',List,'- ',''],['任务',ListChecks,'- [ ] ',''],['引用',Quote,'> ',''],['代码',CodeXml,'`','`']] as const).map(([label,Icon,start,end])=><button key={label} className="icon" title={label} aria-label={label} onClick={()=>format(start,end)}><Icon size={15}/></button>)}
+            <button className="icon" onClick={()=>setRendered(!rendered)}>{rendered?<PenLine size={16}/>:<Eye size={16}/>}{rendered?'编辑':'预览'}</button></div>:<span className="quick-note-kind">{(draft?.sensitive ?? current.sensitive) ? '敏感随手记' : '普通随手记'}</span>}
           <div className="actions">
             {visible && <button type="button" className="icon" disabled={busy}
               onClick={() => edit({ sensitive: !draft.sensitive })}>
@@ -178,7 +201,7 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
         {visible ? <>
           <input className="quick-note-title" aria-label="随手记标题" placeholder={untitled}
             maxLength={120} value={draft.title} onChange={event => edit({ title: event.target.value })}/>
-          <textarea ref={bodyField} className="quick-note-body" aria-label="随手记正文" placeholder="记下此刻想到的事…"
+          {rendered?<div className="v-markdown"><Suspense fallback="正在排版…"><NotePreview body={draft.body} change={body=>edit({body})}/></Suspense></div>:<textarea ref={bodyField} className="quick-note-body" aria-label="随手记正文" placeholder="记下此刻想到的事…"
             spellCheck={false} maxLength={50_000} value={draft.body}
             onChange={event => edit({ body: event.target.value })}
             onKeyDown={event => {
@@ -186,8 +209,8 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
                 event.preventDefault();
                 if (dirty) void save(draft);
               }
-            }}/>
-          <footer>
+            }}/> }
+          <footer><small>Markdown · {draft.body.length} 字</small>
             <span className="muted" role="status">{dirty ? (busy ? '正在保存…' : '有未保存的改动') : '已在本地加密保存'}</span>
             {dirty && <button className="secondary compact" type="button" disabled={busy} onClick={() => void save(draft)}>保存</button>}
           </footer>
@@ -218,5 +241,5 @@ export function QuickNotes({ active, lock }: { active: boolean; lock: () => void
         <button type="button" className="danger" disabled={busy} onClick={() => remove(current.id)}>删除</button>
       </div>
     </dialog>}
-  </section>;
+  </section></>;
 }

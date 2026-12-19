@@ -27,7 +27,7 @@
   min-height: 0;
   background: var(--content-surface);
 }
-[data-appearance="silver_mist"] .vault-workspace {
+:is([data-appearance="silver_mist"],[data-appearance="paper"]) .vault-workspace {
   --vault-icon-blue: #0878b3;
   --vault-icon-green: #087d60;
   --vault-icon-purple: #763bcc;

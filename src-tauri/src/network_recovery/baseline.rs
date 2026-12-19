@@ -98,6 +98,9 @@ pub fn compare(file: &Path, save: bool, report: &mut Report) {
     }
     for (key, value) in now {
         if let Some((_, old)) = base.fields.iter().find(|(k, _)| k == &key) {
+            report
+                .comparison
+                .push((key.clone(), old.clone(), value.clone()));
             if &value != old {
                 report.diff.push(format!("{key}：{old} → {value}"))
             }

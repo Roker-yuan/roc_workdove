@@ -74,16 +74,22 @@ pub fn fields(text: &str) -> Vec<Field> {
 // Query the OS sequence number before requesting potentially large clipboard data.
 pub fn sequence() -> Option<i64> {
     #[cfg(target_os = "macos")]
-    { Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as i64) }
+    {
+        Some(objc2_app_kit::NSPasteboard::generalPasteboard().changeCount() as i64)
+    }
     #[cfg(windows)]
     {
         #[link(name = "user32")]
-        extern "system" { fn GetClipboardSequenceNumber() -> u32; }
+        extern "system" {
+            fn GetClipboardSequenceNumber() -> u32;
+        }
         let count = unsafe { GetClipboardSequenceNumber() };
         (count != 0).then_some(count as i64)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
-    { None }
+    {
+        None
+    }
 }
 
 pub fn read() -> String {
@@ -152,6 +158,7 @@ pub struct PinBoard<'a> {
     notes: Vec<&'a Pin>,
     favorites: Vec<FavoriteTitle<'a>>,
     active_count: usize,
+    active_ids: &'a [Uuid],
     unlocked: bool,
 }
 
@@ -190,6 +197,7 @@ fn board<'a>(inner: &'a Inner, recent: bool) -> PinBoard<'a> {
         notes,
         favorites,
         active_count: inner.cards.len(),
+        active_ids: &inner.cards,
         unlocked: inner.session.is_some(),
     }
 }
@@ -221,7 +229,7 @@ pub fn remove_pin(
     desktop: State<Desktop>,
     id: Uuid,
 ) -> Result<()> {
-    crate::from(&window, "pins")?;
+    can_access(&window)?;
     let mut inner = desktop.state.lock().unwrap();
     inner.cards.retain(|active| *active != id);
     emit_board(&app, &inner);
@@ -433,4 +441,19 @@ mod tests {
             "https://example.com"
         );
     }
+}
+
+#[tauri::command]
+pub fn discard_pin(
+    window: WebviewWindow,
+    app: AppHandle,
+    desktop: State<Desktop>,
+    id: Uuid,
+) -> Result<()> {
+    crate::from(&window, "main")?;
+    let mut inner = desktop.state.lock().unwrap();
+    inner.cards.retain(|active| *active != id);
+    inner.recent_pins.retain(|item| item.id != id);
+    emit_board(&app, &inner);
+    Ok(())
 }
