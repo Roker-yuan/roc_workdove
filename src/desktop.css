@@ -40,6 +40,22 @@
 .desktop5[data-custom-background] .workspace-backdrop:after {
   background: color-mix(in srgb, var(--workspace-base) var(--v-shade), transparent);
 }
+[data-appearance='paper'] {
+  --wallpaper-tint: #e8f3ff;
+}
+[data-appearance='silver_mist'] {
+  --wallpaper-tint: #edf6f4;
+}
+/* A second light wash keeps dark wallpaper from greying out the workspace.
+   Both layers fade with the user's slider, down to the unshaded image. */
+.desktop5[data-custom-background]:is([data-appearance='paper'], [data-appearance='silver_mist']) .workspace-backdrop::after {
+  background:
+    linear-gradient(155deg,
+      color-mix(in srgb, var(--white) var(--v-shade), transparent),
+      color-mix(in srgb, var(--wallpaper-tint) var(--v-shade), transparent) 66%,
+      color-mix(in srgb, var(--workspace-base) var(--v-shade), transparent)),
+    color-mix(in srgb, var(--white) min(calc(var(--v-shade) * 1.2), calc(60% + var(--v-shade) * 0.4)), transparent);
+}
 .desktop5[data-glass='true'] {
   --rail-surface: color-mix(in srgb, var(--workspace-rail) 88%, transparent);
   --card-surface: color-mix(in srgb, var(--white) 91%, transparent);
@@ -249,7 +265,6 @@
   margin: auto;
 }
 .v-hero {
-  background: #29426c url('./dove-sky.svg') center/100% 100%;
   border-radius: 15px;
   height: 190px;
   color: #eef5ff;
@@ -257,11 +272,6 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
-}
-.v-hero > div:first-child {
-  font-size: 13px;
-  color: #d7e4fa;
-  letter-spacing: 0.7px;
 }
 .desktop5 .v-hero h1 {
   font-size: 30px;
@@ -271,15 +281,6 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-}
-.desktop5 .v-hero .primary {
-  background: #edf5ff;
-  color: #173251;
-}
-.desktop5 .v-hero .secondary {
-  color: #fff;
-  border-color: #fff3;
-  background: #fff2;
 }
 .v-hero button:hover {
   filter: brightness(0.88);

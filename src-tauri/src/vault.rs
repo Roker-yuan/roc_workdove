@@ -327,6 +327,8 @@ pub fn random<const N: usize>() -> [u8; N] {
     value
 }
 
+pub mod quick_unlock;
+
 pub fn open(file: &Path, password: &str, create: bool) -> Result<Session> {
     let password_length = password.chars().count();
     if password_length > 1024 || (create && password_length < 6) {
@@ -349,10 +351,24 @@ pub fn open(file: &Path, password: &str, create: bool) -> Result<Session> {
             .ok_or(READ_ERROR)?,
         None => random(),
     };
+    let key = derive(password, &salt)?;
+    open_with_key(file, envelope, salt, key)
+}
+
+fn derive(password: &str, salt: &[u8; 32]) -> Result<Zeroizing<[u8; 32]>> {
     let mut key = Zeroizing::new([0; 32]);
     let parameters = scrypt::Params::new(17, 8, 1, 32).map_err(|_| READ_ERROR)?;
-    scrypt::scrypt(password.as_bytes(), &salt, &parameters, key.as_mut())
-        .map_err(|_| READ_ERROR)?;
+    scrypt::scrypt(password.as_bytes(), salt, &parameters, key.as_mut()).map_err(|_| READ_ERROR)?;
+    Ok(key)
+}
+
+fn open_with_key(
+    file: &Path,
+    envelope: Option<Envelope>,
+    salt: [u8; 32],
+    key: Zeroizing<[u8; 32]>,
+) -> Result<Session> {
+    let create = envelope.is_none();
     let mut records = if let Some(value) = envelope {
         let nonce: [u8; 12] = hex::decode(value.nonce)
             .ok()

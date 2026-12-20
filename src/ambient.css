@@ -1,0 +1,64 @@
+.ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  color: var(--workspace-halo);
+  pointer-events: none;
+  overflow: hidden;
+}
+.ambient-wave {
+  position: absolute;
+  width: 140%;
+  height: clamp(120px, 22vh, 210px);
+  left: -20%;
+  bottom: -4%;
+  animation: ambient-tide 17s ease-in-out infinite alternate;
+}
+.ambient-wave:first-child {
+  top: -5%;
+  bottom: auto;
+  rotate: 180deg;
+  animation-duration: 23s;
+  animation-delay: -12s;
+}
+.ambient-stars {
+  width: 100%;
+  height: 100%;
+  fill: color-mix(in srgb, var(--workspace-halo) 60%, var(--ink));
+}
+.ambient-stars g {
+  animation: ambient-glow 6s ease-in-out infinite alternate;
+}
+.ambient-stars g + g {
+  animation-duration: 9s;
+  animation-delay: -8s;
+}
+@keyframes ambient-tide {
+  from { transform: translate3d(-11%, -4%, 0); }
+  to { transform: translate3d(11%, 5%, 0); }
+}
+@keyframes ambient-glow {
+  from { opacity: .19; }
+  to { opacity: .62; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ambient-wave, .ambient-stars g { animation: none; }
+  .ambient-stars g { opacity: .32; }
+}
+.ambient { opacity: var(--ambient-strength, .8); }
+.ambient-sky {
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(ellipse 44% 19% at 40% 17%, #53d6c744, transparent),
+    radial-gradient(ellipse 36% 26% at 69% 22%, #817bf344, transparent),
+    radial-gradient(ellipse 50% 25% at 60% 88%, #479df136, transparent);
+}
+.ambient-sky.clouds {
+  background: radial-gradient(ellipse 30% 14% at 23% 24%, #ffffff4a, transparent),
+    radial-gradient(ellipse 34% 16% at 62% 30%, #c2dafa40, transparent),
+    radial-gradient(ellipse 32% 18% at 65% 76%, #bfd9fe4a, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ambient-sky { animation: ambient-tide 24s ease-in-out infinite alternate; }
+}

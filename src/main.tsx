@@ -5,6 +5,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
+  Plus,
+  NotebookPen,
+  Pin,
+  Scan,
+  LockKeyholeOpen,
   PanelLeft,
   Search,
   Sun,
@@ -29,6 +34,7 @@ import { QuickNotes } from './QuickNotes';
 import { NetworkRecovery } from './NetworkRecovery';
 import './themes.css';
 import './desktop.css';
+import { AmbientBackground } from './AmbientBackground';
 import {
   Home,
   Palette,
@@ -42,8 +48,9 @@ import {
   type NetworkSummary,
 } from './Workspace';
 import { CaptureGallery } from './CaptureGallery';
+import './workspace-design.css';
 
-type Status = SettingsStatus & VaultData;
+type Status = SettingsStatus & VaultData & { pinEnabled?: boolean };
 
 const desktop = '__TAURI_INTERNALS__' in window;
 const windowLabel = desktop ? getCurrentWindow().label : 'main';
@@ -92,6 +99,10 @@ function App() {
   const back = useRef<Tab[]>([]),
     forward = useRef<Tab[]>([]);
   const [palette, setPalette] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinDraft, setPinDraft] = useState('');
+  const [pinError, setPinError] = useState('');
   const [newPin, setNewPin] = useState(false);
   const [request, setRequest] = useState('');
   const [summary, setSummary] = useState<NetworkSummary>();
@@ -146,11 +157,16 @@ function App() {
       return;
     }
     if (a === 'newpin') {
+      setPinError('');
       setNewPin(true);
       return;
     }
-    if (a === 'capture') {
-      void perform('capture_from_workspace', { mode: 'region' });
+    if (a === 'float-toggle' || a === 'float-clipboard') {
+      void perform('float_tool', { action: a.slice(6) });
+      return;
+    }
+    if (a === 'capture' || a.startsWith('capture-')) {
+      void perform('capture_from_workspace', { mode: a === 'capture' ? 'region' : a.slice(8) });
       return;
     }
     if (a.startsWith('copy:')) {
@@ -175,6 +191,22 @@ function App() {
         document.querySelector('dialog[open]')
       )
         return;
+      const destination = /^[1-9]$/.test(e.key) ? sections[Number(e.key) - 1] : undefined;
+      if (destination) {
+        e.preventDefault();
+        go(destination.tab);
+        return;
+      }
+      if (e.key.toLowerCase() === 'f' && ['notes', 'pins', 'settings'].includes(tab)) {
+        const field = Array.from(document.querySelectorAll<HTMLInputElement>('main input[type="search"]:enabled')).find(
+          (input) => input.getClientRects().length,
+        );
+        if (field?.getClientRects().length) {
+          e.preventDefault();
+          field.focus();
+          field.select();
+        }
+      }
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setPalette(true);
@@ -209,7 +241,10 @@ function App() {
   const [browserBusy, setBrowserBusy] = useState(false);
   const pinShortcut = displayCaptureShortcut(status.settings.capture?.bindings?.[0] ?? 'Alt+Shift+V', mac);
 
-  useNativeEvent<Status>('vault-changed', setStatus);
+  useNativeEvent<Status>('vault-changed', next => {
+    if(!next.unlocked) { setPinDraft(''); setNewPin(false); setPalette(false); setRequest(''); }
+    setStatus(next);
+  });
   useNativeEvent<string>('note-save-error', setNotice);
   const [consent, setConsent] = useState<Consent | null>(null);
   useNativeEvent<string>('permission-needed', (mode) =>
@@ -217,7 +252,18 @@ function App() {
   );
   useNativeEvent<string>('shot-skipped', setNotice);
   useNativeEvent('screenshot-copied', () => setNotice('截图已复制'));
-  useNativeEvent('open-pin-vault', () => go('vault'));
+  useNativeEvent<string>('ocr-note', text => {
+    if (document.querySelector('dialog[open]')) {setNotice('请关闭当前对话框后重新转入随手记。');return;}
+    setRequest('ocr:' + text); go('notes');
+  });
+  useNativeEvent<string>('launcher-action', command => {
+    if (document.querySelector('dialog[open]')) {
+      setNotice('请先完成或关闭当前对话框，再执行快速命令。');
+      return;
+    }
+    action(command);
+  });
+  useNativeEvent('open-pin-vault' , () => go('vault'));
   useEffect(() => {
     if (!desktop) return;
     void invoke<Status>('state')
@@ -257,8 +303,8 @@ function App() {
     }
   }
 
-  async function unlock(password: string, confirmation: string) {
-    setStatus(await invoke<Status>('unlock', { password, confirmation }));
+  async function unlock(password: string, confirmation: string, mode: string, pin: string, repeat: string) {
+    setStatus(await invoke<Status>('unlock', { password, confirmation, mode, pin, repeat }));
   }
 
   function toggleRail() {
@@ -292,7 +338,16 @@ function App() {
   }
 
   const recent = useRecent(tab === 'home' || palette, status.unlocked);
-  const data = { board: pinBoard, go, action, status, notes: recent, summary, ui };
+  const data = {
+    togglePrivacy: () => changeUI({ hideItems: !ui.hideItems }),
+    board: pinBoard,
+    go,
+    action,
+    status,
+    notes: recent,
+    summary,
+    ui,
+  };
   const skin = ui.follow
     ? light
       ? ui.lightSkin || 'paper'
@@ -306,7 +361,7 @@ function App() {
     <button
       key={entry.tab}
       className={'nav-item ' + (entry.tab === 'settings' ? 'rail-settings' : '')}
-      title={entry.text}
+      title={entry.text + '  ' + (mac ? '⌘' : 'Ctrl+') + (sections.findIndex((s) => s.tab === entry.tab) + 1)}
       aria-label={entry.text}
       aria-current={tab === entry.tab ? 'page' : undefined}
       onClick={() => go(entry.tab)}
@@ -330,6 +385,7 @@ function App() {
       style={
         {
           '--v-blur': ui.blur + 'px',
+          '--ambient-strength': ui.intensity / 100,
           '--v-shade': ui.shade + '%',
           '--v-body': ui.size + 'px',
           ...(accent ? { '--blue': accent, '--accent-on': isLight ? 'white' : '#12171e' } : {}),
@@ -339,6 +395,7 @@ function App() {
     >
       <div className="workspace-backdrop" aria-hidden="true">
         {backgroundUrl && <img src={backgroundUrl} alt="" />}
+        <AmbientBackground effect={ui.motion} />
       </div>
       <aside className="rail">
         <div className="v-rail-head" data-tauri-drag-region>
@@ -350,17 +407,27 @@ function App() {
           <img src={logo} alt="" />
           <span className="rail-label">ROC Dove</span>
         </div>
+        <button
+          className="primary create-anywhere"
+          onClick={() => setCreating(true)}
+          title="快速新建"
+          aria-label="快速新建"
+        >
+          <Plus size={17} />
+          <span className="rail-label">新建</span>
+        </button>
         <nav aria-label="工作区">
           <div className="v-group rail-label">工作空间</div>
           {sections.slice(0, 4).map(nav)}
           <div className="v-group rail-label">实用工具</div>
-          {sections.slice(4).map(nav)}
+          {sections.slice(4, -1).map(nav)}
         </nav>
+        {nav(sections[sections.length - 1])}
         <button className="v-profile v-row" title="快速命令" onClick={() => setPalette(true)}>
           <span className="v-avatar">{ui.name.trim().slice(0, 2) || 'RD'}</span>
           <span className="rail-label">
             {displayName}
-            <small>v{status.appVersion || '0.6.3'}</small>
+            <small>v{status.appVersion || '0.7.0'}</small>
           </span>
           <Command className="rail-label v-end" size={14} />
         </button>
@@ -410,7 +477,7 @@ function App() {
             title={status.unlocked ? '锁定保险库' : '打开保险库'}
             onClick={() => (status.unlocked ? void perform('lock_vault') : go('vault'))}
           >
-            <LockKeyhole size={17} />
+            {status.unlocked ? <LockKeyholeOpen size={17} /> : <LockKeyhole size={17} />}
           </button>
         </header>
         <main
@@ -440,7 +507,7 @@ function App() {
             <PinWorkspace
               board={pinBoard}
               autoPin={status.settings.autoPin}
-              create={() => setNewPin(true)}
+              create={() => action('newpin')}
               toggleAutoPin={setAutoPin}
               openVault={() => go('vault')}
               shortcut={
@@ -456,6 +523,7 @@ function App() {
           )}
           {tab === 'screenshots' && (
             <CaptureGallery
+              writeNote={text=>{setRequest('ocr:'+text);go('notes')}}
               prefs={status.settings.capture ?? defaultCapturePreferences}
               notify={setNotice}
               preferences={() => {
@@ -473,7 +541,12 @@ function App() {
                 lock={() => perform('lock_vault')}
               />
             ) : (
-              <VaultAccess exists={status.exists} unlock={unlock} />
+              <VaultAccess
+                key={String(status.pinEnabled)}
+                pinEnabled={!!status.pinEnabled}
+                exists={status.exists}
+                unlock={unlock}
+              />
             ))}
           {notesVisited && status.unlocked && (
             <QuickNotes
@@ -484,7 +557,13 @@ function App() {
             />
           )}
           {tab === 'notes' && !status.unlocked && (
-            <VaultAccess exists={status.exists} unlock={unlock} purpose="notes" />
+            <VaultAccess
+              key={String(status.pinEnabled)}
+              pinEnabled={!!status.pinEnabled}
+              exists={status.exists}
+              unlock={unlock}
+              purpose="notes"
+            />
           )}
           {mac && <NetworkRecovery onSummary={setSummary} limit={ui.history} active={tab === 'network'} />}
           {tab === 'settings' && (
@@ -501,7 +580,7 @@ function App() {
                   update={(capture) =>
                     setStatus((prev) => ({
                       ...prev,
-                      hotkeyAvailable: !capture.conflicts?.includes('0'),
+                      hotkeyAvailable: !!capture.bindings?.[0] && !capture.conflicts?.includes('0'),
                       settings: { ...prev.settings, capture },
                     }))
                   }
@@ -523,25 +602,82 @@ function App() {
       {consent && (
         <PermissionDialog notify={setNotice} key={consent.kind} request={consent} close={() => setConsent(null)} />
       )}
+      {creating && (
+        <Modal title="快速新建" close={() => setCreating(false)} extra="create-dialog">
+          {(
+            [
+              ['newnote', NotebookPen, '新建随手记', status.unlocked ? '打开编辑器，加密保存' : '解锁保险库后开始记录'],
+              ['newpin', Pin, '新建便签', '写一段文字，置顶到桌面'],
+              ['capture', Scan, '区域截图', '框选屏幕并继续标注'],
+            ] as const
+          ).map(([id, Icon, name, hint]) => (
+            <button
+              key={id}
+              className="v-row create-option"
+              onClick={() => {
+                setCreating(false);
+                action(id);
+              }}
+            >
+              <Icon size={21} />
+              <span>
+                {name}
+                <small>{hint}</small>
+              </span>
+              <ChevronRight size={16} className="v-end" />
+            </button>
+          ))}
+        </Modal>
+      )}
       {palette && <Palette {...data} close={() => setPalette(false)} />}
       {newPin && (
-        <Modal title="新建便签" close={() => setNewPin(false)}>
+        <Modal title="新建便签" close={() => !pinBusy && setNewPin(false)}>
           <form
             className="v-compose"
             onSubmit={(e) => {
               e.preventDefault();
               const text = String(new FormData(e.currentTarget).get('text') || '');
-              if (text.trim())
-                void perform('create_pin', { text }, () => {
+              if (pinBusy) return;
+              if (!text.trim()) return setPinError('请输入便签内容。');
+              setPinError('');
+              setPinBusy(true);
+              void invoke('create_pin', { text })
+                .then(() => {
+                  setPinDraft('');
                   setNewPin(false);
                   setNotice('已置顶便签');
-                });
+                })
+                .catch((error) => setPinError(message(error)))
+                .finally(() => setPinBusy(false));
             }}
           >
-            <textarea name="text" placeholder="输入要临时置顶的内容…" autoFocus required maxLength={50000} />
+            {pinError && (
+              <p className="vault-access-error" role="alert">
+                {pinError}
+              </p>
+            )}
+            <textarea
+              name="text"
+              value={pinDraft}
+              onChange={event=>setPinDraft(event.target.value)}
+              readOnly={pinBusy}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder="输入要临时置顶的内容…"
+              autoFocus
+              required
+              maxLength={50000}
+            />
             <div className="v-row">
-              <small>本次运行有效，收藏后可加密保存。</small>
-              <button className="primary v-end">置顶便签</button>
+              <small>草稿在锁定或退出时清除。</small>
+              {pinDraft && <button className="icon" type="button" disabled={pinBusy} onClick={()=>setPinDraft('')}>清空草稿</button>}
+              <button className="primary v-end" disabled={pinBusy}>
+                置顶便签 <kbd>{mac ? '⌘' : 'Ctrl'} ↵</kbd>
+              </button>
             </div>
           </form>
         </Modal>

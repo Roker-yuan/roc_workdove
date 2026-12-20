@@ -1,3 +1,4 @@
+import { listNavigation } from './listNavigation';
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -562,7 +563,7 @@ export function VaultWorkspace<T extends VaultData>({
                 )}
               </header>
               <div
-                className="vault-records"
+                className="vault-records" onKeyDown={listNavigation}
                 data-can-drag={status.spaces.some((item) => item.id !== space?.id && !item.locked) ? '' : undefined}
               >
                 {space?.locked ? (

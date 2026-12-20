@@ -38,6 +38,7 @@ function RecognizedText({ value, close }: { value: string; close: () => void }) 
       <h2 id="recognized-heading">文字识别</h2>
       <textarea aria-label="识别结果" readOnly value={value} />
       <div className="actions">
+        <button className="secondary" onClick={()=>void invoke('note_from_ocr',{text:value}).then(()=>invoke('close_desktop_screenshot')).catch(e=>setNotice(errorText(e)))}>转为随手记</button>
         <button
           className="primary"
           onClick={() =>

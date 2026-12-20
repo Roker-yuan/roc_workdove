@@ -1,6 +1,14 @@
 import { useState, useEffect, useRef, type ReactNode } from 'react';
 import {
   Activity,
+  Eye,
+  EyeOff,
+  CalendarDays,
+  ScanText,
+  AppWindow,
+  GalleryVerticalEnd,
+  Clipboard,
+  Maximize,
   ArrowUpRight,
   ChevronRight,
   Command,
@@ -25,6 +33,8 @@ import type { PinBoard } from './PinWorkspace';
 import type { SettingsStatus, Appearance } from './SettingsPage';
 import { displayCaptureShortcut, defaultCapturePreferences } from './ScreenshotWorkspace';
 import logo from '../src-tauri/icons/icon.png';
+import { Horizon } from './Horizon';
+
 export const mac = navigator.platform.toLowerCase().includes('mac');
 export const sections = [
   { tab: 'home', text: '工作台', icon: LayoutGrid },
@@ -43,6 +53,8 @@ export type UI = {
   glass: boolean;
   blur: number;
   shade: number;
+  motion: 'waves' | 'stars' | 'aurora' | 'clouds' | 'off';
+  intensity: number;
   name: string;
   start: Tab;
   size: number;
@@ -62,6 +74,8 @@ export const defaults: UI = {
   glass: true,
   blur: 0,
   shade: 75,
+  motion: 'waves',
+  intensity: 80,
   name: '',
   start: 'home',
   size: 15,
@@ -80,6 +94,7 @@ export function initialUI(): UI {
 export type NoteInfo = { id: string; title: string; updated: number; sensitive: boolean };
 export type NetworkSummary = { title: string; info: string; points: (number | null)[]; bad: boolean };
 type WorkspaceProps = {
+  togglePrivacy: () => void;
   status: SettingsStatus;
   board: PinBoard;
   go: (tab: Tab) => void;
@@ -138,8 +153,11 @@ export function Modal({
     <dialog
       ref={el}
       className={'v-modal ' + extra}
-      aria-label={title}
-      onCancel={close}
+      aria-label={title || '快速命令'}
+      onCancel={(e) => {
+        e.preventDefault();
+        close();
+      }}
       onClick={(e) => {
         if (e.target === el.current) close();
       }}
@@ -209,7 +227,7 @@ const date = (stamp: number) =>
     hour: '2-digit',
     minute: '2-digit',
   });
-export function Home({ status, board, go, action, notes, summary, ui }: WorkspaceProps) {
+export function Home({ togglePrivacy, status, board, go, action, notes, summary, ui }: WorkspaceProps) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 30000);
@@ -243,7 +261,11 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
   return (
     <div className="v-home">
       <section className="v-hero">
-        <div>{now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}</div>
+        <Horizon />
+        <div className="home-date v-row">
+          <CalendarDays size={14} />
+          {now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })}
+        </div>
         <h1>
           {h < 6 ? '夜深了' : h < 12 ? '上午好' : h < 18 ? '下午好' : '晚上好'}
           {ui.name.trim() ? '，' + ui.name.trim() : ''}
@@ -253,9 +275,14 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
             <Plus size={16} />
             新建随手记
           </button>
-          <button className="secondary" onClick={() => action('palette')}>
-            <Command size={15} />
-            快速命令
+          <button
+            className="secondary"
+            aria-pressed={!!ui.hideItems}
+            onClick={togglePrivacy}
+            title="同时控制工作台和搜索中的内容预览"
+          >
+            {ui.hideItems ? <Eye size={15} /> : <EyeOff size={15} />}
+            {ui.hideItems ? '显示内容' : '隐藏内容'}
           </button>
         </div>
       </section>
@@ -273,54 +300,61 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
       </div>
       <div className="v-lists" data-reverse={ui.reverseLists}>
         {(['notes', 'pins'] as const).map((tab, i) => (
-          <section key={tab} className="card v-list">
+          <section key={tab} className="card v-list" data-list={tab}>
             <header className="v-row">
+              {i ? <Pin size={17} /> : <NotebookPen size={17} />}
               <h2>{i ? '置顶便签' : '最近随手记'}</h2>
               <button className="icon v-end" onClick={() => go(tab)}>
                 查看全部
                 <ChevronRight size={13} />
               </button>
             </header>
-            {ui.hideItems ? (
-              <button className="v-empty" onClick={() => go(tab)}>
-                <LockKeyhole />
-                已隐藏内容 · 打开查看
-              </button>
-            ) : i === 0 ? (
-              notes.length ? (
-                notes.slice(0, 4).map((n, j) => (
-                  <button key={n.id} className="v-row v-item" onClick={() => action('note:' + n.id)}>
-                    <Tile icon={FileText} color={['blue', 'purple', 'green', 'gold'][j]} />
+            <div className="home-entries">
+              {ui.hideItems ? (
+                <button className="v-empty" onClick={() => go(tab)}>
+                  <LockKeyhole />
+                  已隐藏内容 · 打开查看
+                </button>
+              ) : i === 0 ? (
+                notes.length ? (
+                  notes.slice(0, 4).map((n) => (
+                    <button key={n.id} className="v-row v-item" onClick={() => action('note:' + n.id)}>
+                      <FileText size={17} />
+                      <span>
+                        {n.title || '未命名随手记'}
+                        <small>{date(n.updated)}</small>
+                      </span>
+                      <ChevronRight size={15} className="v-end" />
+                    </button>
+                  ))
+                ) : (
+                  <button className="v-empty" onClick={() => action(status.unlocked ? 'newnote' : 'notes')}>
+                    {status.unlocked ? <NotebookPen /> : <LockKeyhole />}
+                    {status.unlocked
+                      ? '新建一条随手记'
+                      : status.exists
+                        ? '解锁后查看最近随手记'
+                        : '创建保险库，开始记录'}
+                  </button>
+                )
+              ) : active.length ? (
+                active.slice(0, 4).map((p) => (
+                  <button key={p.id} className="v-row v-item" title="复制原文" onClick={() => action('copy:' + p.id)}>
+                    <Pin size={13} />
                     <span>
-                      {n.title || '未命名随手记'}
-                      <small>{date(n.updated)}</small>
+                      {p.text.trim().split('\n')[0]}
+                      <small>{date(p.pinned_at)}</small>
                     </span>
-                    <ChevronRight size={15} className="v-end" />
+                    <Copy size={15} className="v-end" />
                   </button>
                 ))
               ) : (
-                <button className="v-empty" onClick={() => action(status.unlocked ? 'newnote' : 'notes')}>
-                  {status.unlocked ? <NotebookPen /> : <LockKeyhole />}
-                  {status.unlocked ? '新建一条随手记' : status.exists ? '解锁后查看最近随手记' : '创建保险库，开始记录'}
+                <button className="v-empty" onClick={() => action('newpin')}>
+                  <Pin />
+                  写一张置顶便签
                 </button>
-              )
-            ) : active.length ? (
-              active.slice(0, 4).map((p, j) => (
-                <button key={p.id} className="v-row v-item" title="复制原文" onClick={() => action('copy:' + p.id)}>
-                  <Tile icon={Pin} color={['green', 'blue', 'gold', 'purple'][j]} />
-                  <span>
-                    {p.text.trim().split('\n')[0]}
-                    <small>{date(p.pinned_at)}</small>
-                  </span>
-                  <Copy size={15} className="v-end" />
-                </button>
-              ))
-            ) : (
-              <button className="v-empty" onClick={() => action('newpin')}>
-                <Pin />
-                写一张置顶便签
-              </button>
-            )}
+              )}
+            </div>
           </section>
         ))}
       </div>
@@ -353,7 +387,20 @@ export function Home({ status, board, go, action, notes, summary, ui }: Workspac
     </div>
   );
 }
-export function Palette({ board, notes, action, close, status, ui }: WorkspaceProps & { close: () => void }) {
+export function Palette({
+  board,
+  notes,
+  action,
+  close,
+  status,
+  ui,
+  standalone,
+}: Pick<WorkspaceProps, 'notes' | 'ui' | 'action'> & {
+  close: () => void;
+  standalone?: boolean;
+  board: { notes: { id: string; text: string }[] };
+  status: { unlocked: boolean; settings: { capture?: { shortcut: string } } };
+}) {
   const [q, setQ] = useState(''),
     [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -393,8 +440,22 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
   const commands: [string, string, LucideIcon, string][] = [
     ['新建随手记', 'newnote', NotebookPen, mac ? '⌘ N' : 'Ctrl N'],
     ['新建便签', 'newpin', Pin, ''],
-    ['开始截图', 'capture', Scan, ''],
-    ...sections.map((s) => [s.text, s.tab, s.icon, ''] as [string, string, LucideIcon, string]),
+    [
+      '开始区域截图',
+      'capture',
+      Scan,
+      displayCaptureShortcut(status.settings.capture?.shortcut || defaultCapturePreferences.shortcut, mac),
+    ],
+    ['窗口截图', 'capture-window', AppWindow, ''],
+    ['整屏截图', 'capture-full', Maximize, ''],
+    ['滚动长图', 'capture-scroll', GalleryVerticalEnd, ''],
+    ['提取文字 OCR', 'capture-ocr', ScanText, ''],
+    ['编辑剪贴板图片', 'capture-clipboard', Clipboard, ''],
+    ['剪贴板图片钉图', 'float-clipboard', Pin, ''],
+    ['显示或隐藏所有贴图', 'float-toggle', Eye, ''],
+    ...sections.map(
+      (s, i) => [s.text, s.tab, s.icon, (mac ? '⌘ ' : 'Ctrl ') + (i + 1)] as [string, string, LucideIcon, string],
+    ),
     ...(ui.hideItems ? [] : notes).map(
       (n) => [n.title || '未命名随手记', 'note:' + n.id, FileText, '随手记'] as [string, string, LucideIcon, string],
     ),
@@ -436,8 +497,11 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
   useEffect(() => {
     list.current?.children[cursor]?.scrollIntoView({ block: 'nearest' });
   }, [cursor]);
+  useEffect(() => {
+    setCursor((previous) => Math.min(previous, Math.max(0, filtered.length - 1)));
+  }, [filtered.length]);
   function choose(a: string) {
-    close();
+    if (!standalone) close();
     action(a);
   }
   return (
@@ -453,7 +517,16 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
             setCursor(0);
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || !filtered.length) return;
+            if (e.nativeEvent.isComposing) return;
+            if (standalone && (mac ? e.metaKey : e.ctrlKey) && !e.shiftKey && !e.altKey) {
+              const target = e.key.toLowerCase() === 'n' ? 'newnote' : sections[Number(e.key) - 1]?.tab;
+              if (target) {
+                e.preventDefault();
+                choose(target);
+                return;
+              }
+            }
+            if (!filtered.length) return;
             if (e.key === 'Enter') choose(filtered[cursor]?.[1] || filtered[0][1]);
             if (['ArrowUp', 'ArrowDown'].includes(e.key)) {
               e.preventDefault();
@@ -461,6 +534,20 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
             }
           }}
         />
+        {q && (
+          <button
+            type="button"
+            className="icon"
+            aria-label="清空搜索"
+            onClick={(e) => {
+              setQ('');
+              setCursor(0);
+              e.currentTarget.parentElement?.querySelector('input')?.focus();
+            }}
+          >
+            <X size={15} />
+          </button>
+        )}
         <kbd>Esc</kbd>
       </label>
       <div className="v-row six-kinds">
@@ -477,7 +564,7 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
             {v}
           </button>
         ))}
-        {ui.hideItems && <small>隐私模式</small>}
+        {ui.hideItems ? <small>隐私模式</small> : standalone && !status.unlocked && <small>已锁定 · 仅显示命令</small>}
       </div>
       <div className="v-commands" ref={list}>
         {filtered.map(([label, a, Icon, key], j) => (
@@ -490,7 +577,7 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
             {!a.includes(':') && (
               <button
                 className="icon six-pin"
-                title="置顶命令"
+                title={fixed.includes(a) ? '取消置顶命令' : '置顶命令'}
                 aria-pressed={fixed.includes(a)}
                 onClick={() => toggle(a)}
               >
@@ -499,11 +586,14 @@ export function Palette({ board, notes, action, close, status, ui }: WorkspacePr
             )}
           </div>
         ))}
-        {!filtered.length && <p className="muted">没有匹配项</p>}
+        {!filtered.length && (
+          <p className="muted">没有匹配项。{ui.hideItems ? '当前已隐藏便签和随手记。' : '试试其他关键词。'}</p>
+        )}
       </div>
       <footer className="v-row">
-        <img src={logo} width="20" />
-        ROC Dove<kbd className="v-end">↑ ↓</kbd>选择<kbd>↵</kbd>打开
+        <img src={logo} width="20" alt="" />
+        <span role="status">{filtered.length === 50 ? '前 50 项' : filtered.length + ' 项'}</span>
+        <kbd className="v-end">↑ ↓</kbd>选择<kbd>↵</kbd>打开
       </footer>
     </Modal>
   );

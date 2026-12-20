@@ -163,3 +163,62 @@ void roc_on_screen(void *window, unsigned int display, int index) {
         break;
     }
 }
+
+// WKWebView commits a resized backing store asynchronously. Cover it during
+// a wheel burst with the same image, composited in the window transaction.
+@interface DoveZoomSurface : NSView
+@property(nonatomic,strong) CALayer *picture;
+@property(nonatomic,strong) NSTimer *expiry;
+@property(nonatomic,assign) const unsigned char *source;
+@end
+@implementation DoveZoomSurface
+- (NSView *)hitTest:(NSPoint)point { return nil; }
+@end
+
+void roc_zoom_frame(void *window, const unsigned char *pixels, unsigned int width,
+                    unsigned int height, const double *rect, const double *image) {
+    NSWindow *w = (__bridge NSWindow *)window;
+    NSView *host = w.contentView;
+    DoveZoomSurface *surface = nil;
+    for (NSView *child in host.subviews) {
+        if ([child isKindOfClass:DoveZoomSurface.class]) {
+            surface = (DoveZoomSurface *)child;
+            break;
+        }
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (!surface) {
+        surface = [[DoveZoomSurface alloc] initWithFrame:host.bounds];
+        surface.wantsLayer = YES;
+        surface.layer.masksToBounds = YES;
+        surface.layer.backgroundColor = [NSColor colorWithSRGBRed:246./255 green:247./255 blue:249./255 alpha:1].CGColor;
+        surface.picture = [CALayer layer];
+        surface.picture.contentsGravity = kCAGravityResizeAspect;
+        [surface.layer addSublayer:surface.picture];
+        [host addSubview:surface positioned:NSWindowAbove relativeTo:nil];
+    }
+    if (surface.source != pixels) {
+        NSData *bytes = [NSData dataWithBytes:pixels length:(size_t)width*height*4];
+        CGDataProviderRef data = CGDataProviderCreateWithCFData((__bridge CFDataRef)bytes);
+        CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGImageRef cg = CGImageCreate(width,height,8,32,(size_t)width*4,rgb,
+            kCGImageAlphaLast | kCGBitmapByteOrder32Big,data,NULL,true,kCGRenderingIntentDefault);
+        surface.picture.contents = (__bridge id)cg;
+        CGImageRelease(cg);
+        CGColorSpaceRelease(rgb);
+        CGDataProviderRelease(data);
+        surface.source = pixels;
+    }
+    NSRect next = NSMakeRect(rect[0], rect[1], rect[2], rect[3]);
+    if (!NSEqualRects(w.frame, next)) [w setFrame:next display:NO];
+    surface.frame = host.bounds;
+    CGFloat widthPt = MAX(image[2],rect[2]), heightPt = MAX(image[3],rect[3]);
+    surface.picture.frame = CGRectMake(image[0],rect[3]-heightPt-image[1],widthPt,heightPt);
+    [CATransaction commit];
+    [surface.expiry invalidate];
+    __weak DoveZoomSurface *weak = surface;
+    surface.expiry = [NSTimer scheduledTimerWithTimeInterval:0.12 repeats:NO block:^(__unused NSTimer *timer) {
+        [weak removeFromSuperview];
+    }];
+}

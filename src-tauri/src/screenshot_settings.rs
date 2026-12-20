@@ -17,11 +17,13 @@ pub enum Format {
 #[serde(default, rename_all = "camelCase")]
 pub struct ScreenshotSettings {
     pub shortcut: String,
-    pub bindings: [String; 7],
+    #[serde(deserialize_with = "read_bindings")]
+    pub bindings: [String; 8],
     pub after_capture: String,
     pub retain_days: u32,
     pub thumbnail: bool,
     pub sensitivity: u32,
+    pub hidden_menu: Vec<String>,
     #[serde(skip_deserializing)]
     pub conflicts: Vec<String>,
     pub format: Format,
@@ -32,16 +34,42 @@ pub struct ScreenshotSettings {
     pub history_enabled: bool,
 }
 
+fn launcher_key() -> String {
+    if cfg!(target_os = "windows") {
+        "Ctrl+Shift+Space"
+    } else {
+        "Alt+Space"
+    }
+    .into()
+}
+fn read_bindings<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<[String; 8], D::Error> {
+    let mut keys = Vec::<String>::deserialize(d)?;
+    if keys.len() == 7 {
+        keys.push(launcher_key());
+    }
+    keys.try_into()
+        .map_err(|_| serde::de::Error::custom("invalid shortcut count"))
+}
+
 impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
             shortcut: "Alt+Shift+S".into(),
-            bindings: ["V", "A", "W", "T", "P", "H", "R"].map(|k| format!("Alt+Shift+{k}")),
+            bindings: ["V", "A", "W", "T", "P", "H", "R", ""].map(|k| {
+                if k.is_empty() {
+                    launcher_key()
+                } else {
+                    format!("Alt+Shift+{k}")
+                }
+            }),
             conflicts: Vec::new(),
             after_capture: "edit".into(),
             retain_days: 0,
             thumbnail: true,
             sensitivity: 100,
+            hidden_menu: vec![],
             format: Format::Png,
             prefix: "ROC Dove".into(),
             folder: None,
@@ -61,6 +89,7 @@ pub enum CapturePreference {
     RetainDays(u32),
     Thumbnail(bool),
     Sensitivity(u32),
+    HiddenMenu(Vec<String>),
     Format(Format),
     Prefix(String),
     Sound(bool),
@@ -80,7 +109,7 @@ pub async fn set_screenshot_preference(
     let current = desktop.state.lock().unwrap().settings.capture.clone();
     let mut updated = current.clone();
     let index = match &preference {
-        CapturePreference::Binding((i, _)) if *i < 7 => Some(*i),
+        CapturePreference::Binding((i, _)) if *i < 8 => Some(*i),
         CapturePreference::Binding(_) => return Err("未知快捷键".into()),
         _ => None,
     };
@@ -99,6 +128,19 @@ pub async fn set_screenshot_preference(
             updated.retain_days = days
         }
         CapturePreference::Thumbnail(on) => updated.thumbnail = on,
+        CapturePreference::HiddenMenu(hidden) => {
+            if hidden.len() > 6
+                || hidden.iter().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "save" | "ocr" | "rotate" | "actual" | "alpha" | "through"
+                    )
+                })
+            {
+                return Err("未知菜单项".into());
+            }
+            updated.hidden_menu = hidden;
+        }
         CapturePreference::Sensitivity(n) => updated.sensitivity = n.clamp(40, 200),
         CapturePreference::AfterCapture(_) | CapturePreference::RetainDays(_) => {
             return Err("无效截图偏好".into())
@@ -283,6 +325,10 @@ mod tests {
         for key in settings.bindings {
             assert!(seen.insert(shortcut(&key).unwrap().id()));
         }
-        assert_eq!(seen.len(), 7);
+        assert_eq!(seen.len(), 8);
+        let old: ScreenshotSettings =
+            serde_json::from_str(r#"{"bindings":["Ctrl+Shift+1","","","","","",""]}"#).unwrap();
+        assert_eq!(old.bindings[0], "Ctrl+Shift+1");
+        assert_eq!(old.bindings[7], launcher_key());
     }
 }

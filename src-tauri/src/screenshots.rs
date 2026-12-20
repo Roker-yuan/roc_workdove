@@ -1,3 +1,4 @@
+pub mod history;
 pub mod store;
 use crate::{
     from,
@@ -44,6 +45,7 @@ pub struct Screenshots {
     session: Mutex<Session>,
     busy: AtomicBool,
     history: Mutex<Vec<Shot>>,
+    undo: Mutex<Option<history::Deletion>>,
     floats: Mutex<HashMap<String, Arc<RgbaImage>>>,
 }
 
@@ -506,6 +508,7 @@ impl Screenshots {
     #[cfg(test)]
     pub(crate) fn forget_history(&self) {
         self.history.lock().unwrap().clear();
+        *self.undo.lock().unwrap() = None;
     }
     pub(crate) fn open_history(&self, id: uuid::Uuid) -> Result<Preview> {
         let image = self
@@ -924,8 +927,9 @@ pub async fn shot_history_action(
         let state = app.state::<Screenshots>();
         let mut list = state.history.lock().unwrap();
         if action == "clear" {
+            store::save(&app, &[])?;
             list.clear();
-            store::save(&app, &list)?;
+            *state.undo.lock().unwrap() = None;
             return Ok(None);
         }
         let i = list
@@ -962,7 +966,7 @@ pub async fn shot_history_action(
     .map_err(|_| "无法访问截图。".to_string())?
 }
 
-fn thumbnail(image: &RgbaImage) -> Result<String> {
+pub(crate) fn thumbnail(image: &RgbaImage) -> Result<String> {
     let scale = (440.0 / image.width() as f64)
         .min(360.0 / image.height() as f64)
         .min(1.0);

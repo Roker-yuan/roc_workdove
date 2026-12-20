@@ -6239,7 +6239,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workdove"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -6256,6 +6256,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "scrypt",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -6270,6 +6271,7 @@ dependencies = [
  "url",
  "uuid",
  "windows 0.62.2",
+ "windows-sys 0.61.2",
  "xcap",
  "zeroize",
  "zip",

@@ -477,3 +477,26 @@
     min-height: 38px;
   }
 }
+
+.desktop5 .studio .history-filters { padding: 0 10px 7px; gap: 4px; flex-wrap: wrap; }
+.desktop5 .history-filters button { font-size: 12px; padding: 5px; }
+.desktop5 .history-undo {
+  position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%);
+  padding: 9px 12px 9px 18px; background: var(--white); border: 1px solid var(--line);
+  border-radius: 14px; box-shadow: 0 6px 24px #182e5630; z-index: 10;
+}
+.desktop5 .history-undo button { color: var(--blue); }
+.desktop5 .float-manager { max-height: 80vh; overflow: auto; }
+.float-item { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.float-item img { object-fit: contain; width: 88px; height: 54px; border-radius: 6px; background: var(--panel-tint); }
+.float-manager button { flex-shrink: 0; }
+@media (max-width: 1020px) {
+  .desktop5 .studio .v-title kbd { display: none; }
+  .desktop5 .studio .v-title { gap: 5px; }
+}
+.float-menu-prefs { padding: 12px 0; font-size: 13px; }
+.float-menu-prefs summary { cursor: pointer; color: var(--blue); }
+.float-menu-prefs label { display: inline-flex; gap: 5px; margin: 10px 14px 0 0; align-items: center; }
+.v-image .transform-controls { flex-wrap: wrap; margin: 8px 0; }
+.v-image .transform-controls select { width: auto; padding: 5px; }
+.v-image .studio-zoom { max-height: min(60vh, calc(100dvh - 235px)); }

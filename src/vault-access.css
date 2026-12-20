@@ -131,3 +131,31 @@
   .vault-access-form { margin-top: 18px; }
   .vault-access-footer { margin-top: 16px; padding-top: 12px; }
 }
+
+.vault-digits { display: grid; gap: 7px; font-size: 13px; font-weight: 650; }
+.vault-slots { position: relative; display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.vault-slots input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: text;
+}
+.vault-slots > span {
+  display: grid;
+  place-items: center;
+  height: 50px;
+  font-size: 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field-surface);
+}
+.vault-slots:focus-within .active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px var(--selected);
+}
+.vault-digit-hint { font-size: 12px; text-align: center; color: var(--muted); }
+.vault-mode-actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 4px 10px; }
+.vault-mode-actions button { border: 0; background: transparent; color: var(--blue); font-size: 13px; padding: 4px; }
+.vault-mode-actions button:hover { text-decoration: underline; }

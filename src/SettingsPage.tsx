@@ -1,3 +1,4 @@
+import { listNavigation } from './listNavigation';
 import { PermissionPage, type Consent } from './Permissions';
 import type { CapturePreferences } from './ScreenshotWorkspace';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
@@ -19,6 +20,7 @@ import {
 import logo from '../src-tauri/icons/icon.png';
 import './settings.css';
 
+import { displayCaptureShortcut } from './ScreenshotWorkspace';
 import { sections, mac, type UI, type Tab } from './Workspace';
 import { SlidersHorizontal, Keyboard, Scan, HeartPulse, NotebookPen } from 'lucide-react';
 const themes = [
@@ -173,6 +175,39 @@ export function SettingsPage<T extends SettingsStatus>({
     ['about', '关于', Info],
   ] as const;
 
+  const keywords: Record<string, string> = {
+    general: '主题背景颜色系统水波星光极光流云动效壁纸深浅',
+    common: '布局启动隐私工作台快捷入口',
+    capture: '标注历史快捷键保存图片钉图滚轮',
+    network: '诊断保留VPN',
+    notes: '字号',
+    permissions: '隐私屏幕录制辅助功能自动化通知授权Tunnelblick',
+    security: '锁定复制密码',
+    shortcuts: '快捷方式热键快速启动全局面板',
+    browser: 'Chrome扩展自动填充',
+    data: '备份恢复',
+    pin: '剪贴板置顶',
+    about: '更新版本',
+  };
+  const matches = tabs.filter(([id, label]) =>
+    (label + keywords[id]).toLowerCase().includes(search.trim().toLowerCase()),
+  );
+
+  function openSection(next: string) {
+    setSection(next);
+    const needle = search.trim().toLowerCase();
+    if (!needle) return;
+    requestAnimationFrame(() => {
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('.settings-content :is(.settings-row,.capture-preferences-row,.settings-swatch,.settings-card h2)'));
+      const target = rows.find(row=>row.textContent?.toLowerCase().includes(needle))
+        ?? rows.find(row=>/壁纸|水波|星光|动效/.test(needle) && row.textContent?.includes('背景动效'));
+      target?.scrollIntoView({block:'center'});
+      if (target) {
+        target.classList.add('setting-found');
+        window.setTimeout(()=>target.classList.remove('setting-found'),2200);
+      }
+    });
+  }
   async function perform<TValue>(command: string, args: Record<string, unknown> = {}, done?: (value: TValue) => void) {
     if (busy) return;
     setBusy(true);
@@ -211,40 +246,34 @@ export function SettingsPage<T extends SettingsStatus>({
     <section className="settings-page">
       <header className="settings-heading">
         <h1>设置</h1>
-        <nav className="settings-tabs" aria-label="设置分类">
+        <nav className="settings-tabs" onKeyDown={listNavigation} aria-label="设置分类">
           <input
             className="six-setting-search"
             type="search"
             placeholder="搜索设置"
+            aria-label="搜索设置"
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter' && matches.length) openSection(matches[0][0]);
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                e.currentTarget.parentElement?.querySelector('button')?.focus();
+              }
+            }}
             value={search}
             onChange={(e) => query(e.target.value)}
           />
-          {tabs
-            .filter(([id, label]) =>
-              (
-                label +
-                (
-                  {
-                    general: '主题背景颜色系统',
-                    common: '布局启动隐私工作台快捷入口',
-                    capture: '标注历史快捷键保存图片',
-                    network: '诊断保留',
-                    notes: '字号',
-                    permissions: '隐私屏幕录制辅助功能自动化通知授权Tunnelblick',
-                    security: '锁定复制密码',
-                    data: '备份恢复',
-                    pin: '剪贴板置顶',
-                    about: '更新版本',
-                  } as Record<string, string>
-                )[id]
-              ).includes(search.trim()),
-            )
-            .map(([id, label, Icon]) => (
-              <button key={id} aria-pressed={section === id} onClick={() => setSection(id)}>
-                <Icon size={15} />
-                {label}
-              </button>
-            ))}
+          {!matches.length && (
+            <p role="status" className="muted">
+              没有匹配的设置
+            </p>
+          )}
+          {matches.map(([id, label, Icon]) => (
+            <button key={id} aria-pressed={section === id} onClick={() => openSection(id)}>
+              <Icon size={15} />
+              {label}
+            </button>
+          ))}
         </nav>
       </header>
       <div className="settings-content" key={section} role="region" aria-label="设置内容" tabIndex={0}>
@@ -310,6 +339,19 @@ export function SettingsPage<T extends SettingsStatus>({
                 </label>
               </Card>
               <Card icon={<ImageIcon size={20} />} title="自定义应用背景">
+                <label className="settings-row">
+                  背景动效
+                  <select value={ui.motion} onChange={(e) => changeUI({ motion: e.target.value as UI['motion'] })}>
+                    <option value="waves">微澜水波</option>
+                    <option value="stars">点点星光</option>
+                    <option value="aurora">极光</option>
+                    <option value="clouds">流云</option>
+                    <option value="off">关闭</option>
+                  </select>
+                </label>
+                {ui.motion!=='off' && <label className="settings-row">动效强度 · {ui.intensity}%
+                  <input type="range" min="0" max="100" value={ui.intensity} onChange={e=>changeUI({intensity:+e.target.value})}/>
+                </label>}
                 <div className="settings-row settings-image-row">
                   <span>
                     <strong>{status.backgroundImage?.name ?? '背景图'}</strong>
@@ -484,9 +526,16 @@ export function SettingsPage<T extends SettingsStatus>({
           )}
           {section === 'shortcuts' && (
             <Card icon={<Keyboard />} title="快捷键">
+              <div className="settings-row">
+                <span>全局快速启动<small>{settings.capture?.conflicts?.includes('7') ? '快捷键已被占用，请更换组合。' : '在其他应用中唤起，按 Esc 收起。'}</small></span>
+                <kbd>{displayCaptureShortcut(settings.capture?.bindings?.[7] ?? (mac ? 'Alt+Space':'Ctrl+Shift+Space'),mac) || '已停用'}</kbd>
+              </div>
               {[
                 ['快速命令', 'K'],
                 ['新建随手记', 'N'],
+                ['按侧栏顺序切换页面', '1 – ' + sections.length],
+                ['搜索当前列表', 'F'],
+                ['提交新便签', '↵'],
                 ['置顶剪贴板', 'Shift V'],
               ].map(([name, key]) => (
                 <div className="settings-row" key={name}>

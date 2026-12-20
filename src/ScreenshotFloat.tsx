@@ -42,6 +42,10 @@ export function ScreenshotFloat() {
       target = 1;
     let view: Frame | undefined;
     let anchor = [0, 0];
+    // Wheel events can carry client coordinates from *before* the last native move.
+    // Keep one image point for the gesture and rebase it by the applied window delta.
+    let burst: { screen: number[]; time: number; fraction?: number[] } | undefined;
+    let settleAt = 0;
     let drag: number[] | undefined;
     function tell(text: string) {
       setNotice(text);
@@ -97,6 +101,20 @@ export function ScreenshotFloat() {
     async function command(action: string) {
       show(false);
       try {
+        if (action.startsWith('tile:')) {
+          const next = Number(action.slice(5));
+          if (!Number.isFinite(next) || busy || rotating) return;
+          clearTimeout(dragTimer);
+          const frame = await invoke<[number[],number[]]>('zoom_floating_screenshot',{
+            zoom:next, locked:true, cursor:[0,0], fraction:[0,0], wheel:false
+          });
+          resizing=Date.now();
+          burst=undefined;
+          view=frame.map(([size,length,offset])=>[size,length,offset]) as Frame;
+          scale=target=next;
+          setFrame(view);
+          return;
+        }
         switch (action) {
           case 'copy':
             return copy();
@@ -177,31 +195,54 @@ export function ScreenshotFloat() {
         }, 160);
     });
     // Coalesce trackpad deltas and keep at most one native resize in flight.
-    function zoom(next: number, at: number[]) {
+    function zoom(next: number, at: number[], screen?: number[]) {
       if (!view) return;
+      const now = performance.now();
+      const previous = target;
       target = clamp(next, 0.1, Math.max(8, original));
-      tip.current = at;
-      anchor = at;
+      // Spread coarse mouse notches over a few frames. High-resolution trackpad
+      // input already supplies small steps and should not gain extra latency.
+      if (screen && target !== previous) {
+        settleAt = Math.abs(Math.log(target / previous)) > 0.09 &&
+          !matchMedia('(prefers-reduced-motion: reduce)').matches ? now + 72 : 0;
+      }
+      if (screen && burst && now - burst.time < 240 &&
+          Math.hypot(screen[0] - burst.screen[0], screen[1] - burst.screen[1]) < 4) {
+        burst.time = now;
+      } else {
+        burst = screen ? { screen, time: now } : undefined;
+        anchor = at;
+      }
+      tip.current = anchor;
       if (!busy && !raf) raf = requestAnimationFrame(renderZoom);
     }
     async function renderZoom() {
       raf = 0;
-      if (!active || !view || target === scale) return;
+      if (!active || !view || (target === scale && (burst || !view.some(([size, length]) => size < length)))) return;
       busy = true;
       clearTimeout(dragTimer);
-      const zoom = target;
-      const fraction =
+      const gesture = burst;
+      const remaining = settleAt - performance.now();
+      const zoom = gesture && remaining > 16 && scale > 0
+        ? scale * Math.pow(target / scale, Math.max(0.38, 16 / remaining))
+        : target;
+      const fraction = gesture?.fraction ?? (
         scale === 0
           ? [0.5, 0.5]
           : view.map(([size, length, offset], i) =>
               clamp((anchor[i] - offset - Math.max(0, (size - length) / 2)) / length, 0, 1),
-            );
+            ));
+      if (gesture) gesture.fraction = fraction;
       try {
-        const result = await invoke<Frame>('zoom_floating_screenshot', { zoom, cursor: anchor, fraction, locked });
+        const result = await invoke<[number[], number[]]>('zoom_floating_screenshot', { zoom, cursor: anchor, fraction, locked, wheel: !!gesture });
         resizing = Date.now();
         if (!active) return;
-        view = result;
-        setFrame(result);
+        if (gesture && gesture === burst) {
+          anchor = anchor.map((v, i) => v - (result[i][3] ?? 0));
+          tip.current = anchor;
+        }
+        view = result.map(([size, length, offset]) => [size, length, offset]) as Frame;
+        setFrame(view);
         scale = zoom;
         tell(Math.round(zoom * 100) + '%');
       } catch {
@@ -242,10 +283,9 @@ export function ScreenshotFloat() {
       tip.current = [e.clientX, e.clientY];
       if (e.altKey) return opacity(alpha - clamp(delta * 0.001, -0.1, 0.1));
       show(false);
-      zoom(target * Math.exp(-clamp(delta * sensitivity * (e.ctrlKey ? 0.009 : 0.0025), -0.32, 0.32)), [
-        e.clientX,
-        e.clientY,
-      ]);
+      const step = -clamp(delta * sensitivity * (e.ctrlKey ? 0.009 : 0.0025), -0.32, 0.32);
+      const base = !busy && scale > 0 && (target - scale) * step < 0 ? scale : target;
+      zoom(base * Math.exp(step), [e.clientX, e.clientY], [e.screenX, e.screenY]);
     }
     function key(e: KeyboardEvent) {
       if (root.querySelector('aside')) {
@@ -268,6 +308,7 @@ export function ScreenshotFloat() {
     function down(e: PointerEvent) {
       if (e.button !== 0 || (e.target as Element).closest('button,nav,aside')) return;
       e.preventDefault();
+      burst = undefined;
       const now = performance.now();
       if (lastDown && now - lastDown < 320 && Math.hypot(e.screenX - lastAt[0], e.screenY - lastAt[1]) < 5) {
         lastDown = 0;
@@ -287,7 +328,9 @@ export function ScreenshotFloat() {
     }
     function move(e: PointerEvent) {
       if (!drag || !view) {
-        if (!e.buttons && !busy) reveal();
+        const stationary = burst && performance.now() - burst.time < 240 &&
+          Math.hypot(e.screenX - burst.screen[0], e.screenY - burst.screen[1]) < 4;
+        if (!e.buttons && !busy && !stationary) reveal();
         return;
       }
       const coords = [e.clientX, e.clientY];
@@ -379,6 +422,7 @@ export function ScreenshotFloat() {
           ) : (
             <>
               <textarea readOnly value={text} onFocus={(e) => e.target.select()} />
+              <button onClick={()=>void invoke('note_from_ocr',{text}).then(()=>read('')).catch(e=>setNotice(String(e)))}>转为随手记</button>
               <button
                 onClick={() =>
                   void invoke('copy_float_text', { text })

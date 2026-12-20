@@ -19,6 +19,7 @@ export type CapturePreferences = {
   retainDays?: number;
   thumbnail?: boolean;
   sensitivity?: number;
+  hiddenMenu?:string[];
 };
 export const defaultBindings = ['V', 'A', 'W', 'T', 'P', 'H', 'R'].map((k) => 'Alt+Shift+' + k);
 export const defaultCapturePreferences: CapturePreferences = {
@@ -31,7 +32,7 @@ export const defaultCapturePreferences: CapturePreferences = {
 };
 
 function shortcutFromEvent(event: KeyboardEvent<HTMLInputElement>) {
-  const key = /^Key[A-Z]$|^Digit[0-9]$/.test(event.code)
+  const key = event.code === 'Space' ? 'Space' : /^Key[A-Z]$|^Digit[0-9]$/.test(event.code)
     ? event.code.slice(-1)
     : /^F([1-9]|1[0-9]|20)$/.test(event.code)
       ? event.code
@@ -42,7 +43,7 @@ function shortcutFromEvent(event: KeyboardEvent<HTMLInputElement>) {
     event.shiftKey && 'Shift',
     event.metaKey && 'Super',
   ].filter(Boolean);
-  return modifiers.length >= 2 && key ? [...modifiers, key].join('+') : '';
+  return (modifiers.length >= 2 || (key === 'Space' && event.altKey)) && key ? [...modifiers, key].join('+') : '';
 }
 
 export function displayCaptureShortcut(shortcut: string, mac: boolean) {
@@ -94,7 +95,7 @@ export function ScreenshotWorkspace({
     }
   }
 
-  function change(type: string, value?: string | boolean | number | [number, string]) {
+  function change(type: string, value?: string | boolean | number | string[] | [number, string]) {
     return run(() => invoke('set_screenshot_preference', { preference: { type, value } }));
   }
 
@@ -153,8 +154,9 @@ export function ScreenshotWorkspace({
           '剪贴板图片钉图',
           '隐藏 / 显示所有贴图',
           '重复上次选区',
+          '全局快速启动',
         ].map((name, i) => {
-          const binding = settings.bindings?.[i] ?? defaultBindings[i];
+          const binding = settings.bindings?.[i] ?? defaultBindings[i] ?? (mac ? 'Alt+Space' : 'Ctrl+Shift+Space');
           return (
             <label className="capture-preferences-row" key={name}>
               <span>
@@ -180,7 +182,7 @@ export function ScreenshotWorkspace({
                     e.currentTarget.blur();
                     void change('binding', [i, value]);
                   } else if (!['Shift', 'Control', 'Meta', 'Alt'].includes(e.key))
-                    setNotice('至少两个修饰键加一个字母、数字或功能键。');
+                    setNotice('可用 Option / Alt + 空格，或两个修饰键加字母、数字、空格或功能键。');
                 }}
               />
             </label>
@@ -195,6 +197,14 @@ export function ScreenshotWorkspace({
       </section>
       <section className="capture-preferences-card">
         <h2>截图与贴图</h2>
+        <details className="float-menu-prefs">
+          <summary>自定义贴图右键菜单</summary>
+          {[['save','保存'],['ocr','识别文字'],['rotate','旋转'],['actual','原始大小'],['alpha','透明度'],['through','鼠标穿透']].map(([key,label])=>{
+            const hidden=settings.hiddenMenu??[];
+            return <label key={key}><input type="checkbox" disabled={busy} checked={!hidden.includes(key)}
+              onChange={e=>void change('hidden_menu',e.target.checked?hidden.filter(k=>k!==key):[...hidden,key])}/>{label}</label>
+          })}
+        </details>
         <label className="capture-preferences-row">
           框选后
           <select

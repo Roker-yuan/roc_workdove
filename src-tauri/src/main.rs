@@ -5,6 +5,7 @@ mod capture_hud;
 mod float_tools;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod float_zoom;
+mod launcher;
 #[cfg(target_os = "macos")]
 mod network_recovery;
 #[cfg(target_os = "macos")]
@@ -96,7 +97,7 @@ impl Desktop {
     fn view(&self, inner: &Inner) -> Value {
         let (spaces, entries, trash) = vault_management::view(inner);
         json!({
-            "exists": self.file().exists(), "unlocked": inner.session.is_some(), "settings": inner.settings,
+            "pinEnabled": vault::quick_unlock::enabled(&self.file()), "exists": self.file().exists(), "unlocked": inner.session.is_some(), "settings": inner.settings,
             "hotkeyAvailable": inner.hotkey_available, "bridgeAvailable": inner.bridge_available, "entries": entries,
             "spaces": spaces, "trash": trash, "trashVerified": inner.verified_admin,
             "appVersion": env!("CARGO_PKG_VERSION"), "dataDirectory": self.data,
@@ -176,6 +177,8 @@ fn lock(app: &AppHandle) -> Result<()> {
     }
     pins::emit_board(app, &inner);
     let _ = app.emit_to("main", "vault-changed", desktop.view(&inner));
+    drop(inner);
+    launcher::dismiss(app);
     Ok(())
 }
 
@@ -301,6 +304,9 @@ async fn unlock(
     app: AppHandle,
     password: String,
     confirmation: String,
+    mode: Option<String>,
+    pin: Option<String>,
+    repeat: Option<String>,
 ) -> Result<Value> {
     from(&window, "main")?;
     let desktop = app.state::<Desktop>();
@@ -322,7 +328,14 @@ async fn unlock(
         (inner.generation, create)
     };
     let result = tauri::async_runtime::spawn_blocking(move || {
-        vault::open(&file, &Zeroizing::new(password), create)
+        vault::quick_unlock::access(
+            &file,
+            &Zeroizing::new(password),
+            create,
+            mode.as_deref().unwrap_or("master"),
+            &Zeroizing::new(pin.unwrap_or_default()),
+            &Zeroizing::new(repeat.unwrap_or_default()),
+        )
     })
     .await
     .map_err(|error| error.to_string());
@@ -380,6 +393,8 @@ fn background(app: AppHandle) {
                     inner.lock();
                     pins::emit_board(&app, &inner);
                     let _ = app.emit_to("main", "vault-changed", desktop.view(&inner));
+                    drop(inner);
+                    launcher::dismiss(&app);
                 }
             }
             if !auto {
@@ -464,6 +479,7 @@ fn main() {
                             }
                             4 => screenshot_capture::launch_mode(app, "pin-clipboard"),
                             5 => float_tools::group(app, "toggle"),
+                            7 => launcher::toggle(app),
                             _ => screenshot_capture::launch_mode(
                                 app,
                                 ["", "smart", "scroll", "ocr", "", "", "repeat"][i],
@@ -576,10 +592,13 @@ fn main() {
             let diagnose = MenuItem::with_id(app, "diagnose", "快速网络诊断", true, None::<&str>)?;
             #[cfg(target_os = "macos")]
             let repair = MenuItem::with_id(app, "repair", "轻度网络修复…", true, None::<&str>)?;
+            let launch_panel =
+                MenuItem::with_id(app, "launcher", "快速启动面板", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
                     &open,
+                    &launch_panel,
                     &pin_item,
                     &show_notes,
                     &start_capture,
@@ -607,6 +626,7 @@ fn main() {
                 .tooltip("ROC Dove")
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "open" => show_main(app),
+                    "launcher" => launcher::toggle(app),
                     "pin" => {
                         let _ = pin(app, pins::read());
                     }
@@ -645,6 +665,18 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "launcher" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                }
+                if matches!(
+                    event,
+                    WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. }
+                ) {
+                    launcher::dismiss(window.app_handle());
+                }
+                return;
+            }
             if window.label() == screenshot_capture::OVERLAY {
                 if matches!(event, WindowEvent::Destroyed) {
                     screenshot_capture::clear_overlay(window.app_handle());
@@ -673,6 +705,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             state,
+            launcher::note_from_ocr,
+            screenshots::history::transform_shot,
+            launcher::launcher_data,
+            launcher::launcher_action,
             #[cfg(target_os = "macos")]
             permissions::permission_control,
             #[cfg(target_os = "macos")]
@@ -700,6 +736,8 @@ fn main() {
             vault_seconds_left,
             pins::discard_pin,
             screenshot_capture::capture_from_workspace,
+            screenshots::history::edit_history,
+            float_tools::manage_floats,
             screenshots::shot_history,
             screenshots::shot_history_action,
             #[cfg(target_os = "macos")]

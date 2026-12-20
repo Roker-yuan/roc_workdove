@@ -1,3 +1,5 @@
+import { FloatManager } from './FloatManager';
+import { listNavigation } from './listNavigation';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -20,6 +22,7 @@ import {
   Image,
   Check,
   MousePointer2,
+  RotateCw,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -36,10 +39,12 @@ const modes = [
   ['clipboard', '剪贴板', Clipboard, '直接编辑剪贴板中的图片'],
 ] as const;
 export function CaptureGallery({
+  writeNote,
   prefs,
   preferences,
   notify,
 }: {
+  writeNote: (text: string) => void;
   prefs: CapturePreferences;
   preferences: () => void;
   notify: (s: string) => void;
@@ -56,7 +61,59 @@ export function CaptureGallery({
     [focus, hover] = useState(0);
   const [image, load] = useState(''),
     [error, fail] = useState('');
-  const shot = list.find((item) => item.id === id) || list[0];
+  const [rotation, rotate] = useState(0);
+  const [percent, resize] = useState(100);
+  const [outputError, report] = useState('');
+  const [source, sourceShot] = useState<Shot>();
+  async function transform(pin: boolean) {
+    if (!source || busy) return;
+    lock(true);
+    report('');
+    try {
+      await invoke('transform_shot', { id: source.id, turns: rotation, percent, pin });
+      view('');
+      notify(pin ? '已钉到桌面' : '已复制处理后的图片');
+    } catch (e) {
+      report(String(e));
+    } finally {
+      lock(false);
+    }
+  }
+  const [manager, manage] = useState(false);
+  const [starred, filter] = useState(false);
+  const [batch, mark] = useState<string[] | null>(null);
+  const [undo, offer] = useState<string>();
+  const [retry, reload] = useState(0);
+  const [previewFailed, unavailable] = useState(false);
+  const visible = starred ? list.filter((item) => item.favorite) : list;
+  const shot = visible.find((item) => item.id === id) || visible[0];
+  useEffect(() => {
+    if (!undo) return;
+    const timer = window.setTimeout(() => offer(undefined), 8000);
+    return () => clearTimeout(timer);
+  }, [undo]);
+  async function editHistory(action: string, ids: string[]) {
+    if (busy || !ids.length) return;
+    lock(true);
+    fail('');
+    try {
+      const token = await invoke<string | null>('edit_history', { action, ids });
+      if (action === 'delete') {
+        ids.forEach((key) => cache.current.delete(key));
+        offer(token ?? undefined);
+      }
+      if (action === 'undo') offer(undefined);
+      const next = await invoke<Shot[]>('shot_history');
+      set(next);
+      if (shot && next.some((row) => row.id === shot.id)) select(shot.id);
+      else select('');
+      mark(null);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      lock(false);
+    }
+  }
   const enabled = prefs.historyEnabled !== false;
   const used = list.reduce((n, s) => n + s.width * s.height * 4, 0) / 1048576;
   const timeout = useRef<number>(undefined);
@@ -91,6 +148,7 @@ export function CaptureGallery({
       '__TAURI_INTERNALS__' in window
         ? listen('shot-history-changed', () => {
             select('');
+            mark(null);
             refresh();
           })
         : undefined;
@@ -108,16 +166,19 @@ export function CaptureGallery({
   useEffect(() => {
     let live = true;
     load('');
+    unavailable(false);
     if (shot)
       void invoke<string>('shot_history_action', { action: 'preview', id: shot.id })
         .then((v) => {
           if (live) load(v);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (live) unavailable(true);
+        });
     return () => {
       live = false;
     };
-  }, [shot?.id]);
+  }, [shot?.id, retry]);
   async function run(action: string) {
     if (busy) return;
     lock(true);
@@ -141,7 +202,10 @@ export function CaptureGallery({
           action: action === 'ocr-current' ? 'ocr' : action,
           id: key,
         });
-        if (action === 'favorite') set(await invoke<Shot[]>('shot_history'));
+        if (action === 'favorite' && key) {
+          select(key);
+          set(await invoke<Shot[]>('shot_history'));
+        }
         if (action === 'copy') notify('已复制截图');
         if (action === 'ocr-current' && key) {
           if (value?.trim()) {
@@ -149,9 +213,11 @@ export function CaptureGallery({
             ocr(value);
           } else fail('未识别到文字，试试裁剪后再次识别。');
         }
-        if (action === 'delete' || action === 'clear') {
-          if (action === 'clear') cache.current.clear();
-          else if (key) cache.current.delete(key);
+        if (action === 'clear') {
+          cache.current.clear();
+          offer(undefined);
+          mark(null);
+          filter(false);
           set(await invoke<Shot[]>('shot_history'));
           select('');
           load('');
@@ -190,18 +256,22 @@ export function CaptureGallery({
           钉图
         </button>
         <button className="icon" disabled={busy} onClick={() => run('toggle')} title="隐藏或显示所有贴图">
-          显隐
+          显示 / 隐藏
+        </button>
+        <button className="icon" disabled={busy} onClick={() => manage(true)}>
+          管理贴图
         </button>
         <button className="secondary" onClick={preferences}>
           <Settings2 size={15} />
           截图偏好
         </button>
       </header>
-      <div className="studio-modes">
+      <div className="studio-modes" onMouseLeave={() => hover(0)}>
         {modes.map(([id, label, Icon, tip], i) => (
           <button
             key={id}
             title={tip}
+            data-current={focus === i}
             disabled={busy}
             onFocus={() => hover(i)}
             onMouseEnter={() => hover(i)}
@@ -216,6 +286,10 @@ export function CaptureGallery({
         {remaining ? (
           <button className="secondary" onClick={cancel}>
             {remaining} 秒后截图 · 取消 Esc
+          </button>
+        ) : previewFailed ? (
+          <button className="icon" onClick={() => reload((n) => n + 1)}>
+            原图加载失败 · 点击重试
           </button>
         ) : (
           <span>{error || (busy ? '正在处理…' : modes[focus][3])}</span>
@@ -238,6 +312,10 @@ export function CaptureGallery({
                 disabled={!image}
                 onClick={() => {
                   scale(1);
+                  rotate(0);
+                  resize(100);
+                  report('');
+                  sourceShot(shot);
                   view(image);
                 }}
               >
@@ -287,7 +365,12 @@ export function CaptureGallery({
                 <Pencil size={15} />
                 继续标注
               </button>
-              <button title="移除记录" className="icon" disabled={busy} onClick={() => run('delete')}>
+              <button
+                title="移除记录"
+                className="icon"
+                disabled={busy}
+                onClick={() => editHistory('delete', [shot.id])}
+              >
                 <Trash2 size={16} />
               </button>
             </footer>
@@ -301,14 +384,53 @@ export function CaptureGallery({
               清空
             </button>
           </header>
-          <div className="studio-strip">
-            {list.map((s, i) => (
+          {list.length > 0 && (
+            <div className="history-filters v-row">
+              {batch ? (
+                <>
+                  <button className="icon" onClick={() => mark(null)}>
+                    取消
+                  </button>
+                  <button
+                    className="icon"
+                    disabled={busy || !batch.length}
+                    onClick={() => editHistory(starred ? 'unfavorite' : 'favorite', batch)}
+                  >
+                    {starred ? '取消收藏' : '收藏'}
+                  </button>
+                  <button
+                    className="icon"
+                    disabled={busy || !batch.length}
+                    onClick={() => editHistory('delete', batch)}
+                  >
+                    删除 {batch.length}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button className="icon" aria-pressed={!starred} onClick={() => filter(false)}>
+                    全部
+                  </button>
+                  <button className="icon" aria-pressed={starred} onClick={() => filter(true)}>
+                    收藏
+                  </button>
+                  <button className="icon v-end" disabled={!visible.length || busy} onClick={() => mark([])}>
+                    多选
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          <div aria-label="最近截图，使用上下方向键浏览，回车选择" className="studio-strip" onKeyDown={listNavigation}>
+            {visible.map((s, i) => (
               <button
                 key={s.id}
                 disabled={busy}
                 className="v-row"
-                aria-pressed={s === shot}
-                onClick={() => select(s.id)}
+                aria-pressed={batch ? batch.includes(s.id) : s === shot}
+                onClick={() =>
+                  batch ? mark(batch.includes(s.id) ? batch.filter((v) => v !== s.id) : [...batch, s.id]) : select(s.id)
+                }
               >
                 <img src={s.thumbnail} alt="" />
                 <span>
@@ -317,17 +439,19 @@ export function CaptureGallery({
                     {s.width} × {s.height}
                   </small>
                 </span>
-                {s.favorite ? (
+                {batch ? (
+                  batch.includes(s.id) && <Check className="v-end" size={16} />
+                ) : s.favorite ? (
                   <Star size={14} fill="#eaae32" className="v-end" />
                 ) : (
                   i === 0 && <small className="v-end">最新</small>
                 )}
               </button>
             ))}
-            {!list.length && (
+            {!visible.length && (
               <div className="v-empty">
                 <Image size={22} />
-                暂无记录
+                {starred ? '还没有收藏' : '暂无记录'}
               </div>
             )}
           </div>
@@ -339,6 +463,15 @@ export function CaptureGallery({
           </footer>
         </aside>
       </div>
+      {manager && <FloatManager close={() => manage(false)} />}
+      {undo && (
+        <div className="history-undo v-row" role="status">
+          已删除截图
+          <button disabled={busy} className="icon" onClick={() => editHistory('undo', [undo])}>
+            撤销
+          </button>
+        </div>
+      )}
       <div className="studio-keys">
         标注快捷键　<kbd>A</kbd> 箭头　<kbd>R</kbd> 矩形　<kbd>T</kbd> 文字　<kbd>X</kbd> 遮挡　<kbd>↵</kbd> 复制
       </div>
@@ -356,7 +489,7 @@ export function CaptureGallery({
           </button>
         </Modal>
       )}
-      {preview && (
+      {preview && source && (
         <Modal title="原图预览" extra="v-image" close={() => view('')}>
           <div className="v-row">
             <button className="icon" onClick={() => scale(Math.max(1, zoom - 0.5))}>
@@ -367,8 +500,57 @@ export function CaptureGallery({
               <ZoomIn />
             </button>
           </div>
+          {outputError && <p role="alert">{outputError}</p>}
+          <div className="v-row transform-controls">
+            <button className="icon" title="顺时针旋转" onClick={() => rotate((rotation + 1) % 4)}>
+              <RotateCw size={16} />
+              {rotation * 90}°
+            </button>
+            <label>
+              输出比例{' '}
+              <select value={percent} onChange={(e) => resize(+e.target.value)}>
+                {[25, 50, 75, 100, 125, 150, 200].map((n) => (
+                  <option key={n} value={n}>
+                    {n}%
+                  </option>
+                ))}
+              </select>
+            </label>
+            <small>
+              {[source.width, source.height]
+                .map((_, i) =>
+                  Math.max(1, Math.round(([source.width, source.height][(rotation + i) % 2] * percent) / 100)),
+                )
+                .join(' × ')}{' '}
+              px
+            </small>
+            <button disabled={busy} className="secondary v-end" onClick={() => void transform(true)}>
+              钉图
+            </button>
+            <button disabled={busy} className="primary" onClick={() => void transform(false)}>
+              复制图片
+            </button>
+          </div>
           <div className="studio-zoom">
-            <img style={{ width: zoom * 100 + '%' }} src={preview} alt="截图原图" />
+            <div
+              style={{
+                position: 'relative',
+                width: zoom * 100 + '%',
+                aspectRatio: rotation % 2 ? source.height / source.width : source.width / source.height,
+              }}
+            >
+              <img
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: '50%',
+                  width: rotation % 2 ? (source.width / source.height) * 100 + '%' : '100%',
+                  transform: 'translate(-50%, -50%) rotate(' + rotation * 90 + 'deg)',
+                }}
+                src={preview}
+                alt="截图原图"
+              />
+            </div>
           </div>
         </Modal>
       )}
@@ -376,6 +558,15 @@ export function CaptureGallery({
         <Modal title="文字识别" close={() => ocr('')}>
           <div className="v-compose">
             <textarea value={text} onChange={(e) => ocr(e.target.value || ' ')} />
+            <button
+              className="secondary"
+              disabled={!text.trim() || text.length > 50000}
+              title="最多 50,000 字符"
+              onClick={() => writeNote(text.trim())}
+            >
+              <Pencil size={15} />
+              转为随手记
+            </button>{' '}
             <button
               className="primary"
               onClick={() =>

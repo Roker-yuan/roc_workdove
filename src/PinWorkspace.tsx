@@ -1,3 +1,4 @@
+import { listNavigation } from './listNavigation';
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {Modal} from './Workspace';
@@ -76,44 +77,54 @@ export function PinWorkspace({ create, board, autoPin, toggleAutoPin, shortcut, 
 }) {
   const { notice, run, copy } = usePinActions();
   const [grid,setGrid]=useState(true);
+  const [search, setSearch] = useState('');
   const [filter,setFilter]=useState(0);
   const [discard,setDiscard]=useState('');
   const [selectedId, select] = useState<string>();
   const [favoriteId, editFavorite] = useState<string>();
-  const selected = board.notes.find(note => note.id === selectedId) ?? board.notes[0];
+
 
   const pinned=(note:Note)=>board.activeIds?.includes(note.id);
-  const items=board.notes.filter(note=>filter===1?pinned(note):filter===3?!pinned(note):true);
+  const needle = search.trim().toLocaleLowerCase();
+  const favorites = board.favorites.filter(f => f.title.toLocaleLowerCase().includes(needle));
+  const matching = needle ? board.notes.filter(n => n.text.toLocaleLowerCase().includes(needle)) : board.notes;
+  const selected = matching.find(note => note.id === selectedId) ?? matching[0];
+  const items=matching.filter(note=>filter===1?pinned(note):filter===3?!pinned(note):true);
   return <section className="pin-workspace" aria-label="置顶便笺工作区">
     <header className="v-row v-title"><h1>便签</h1><small>{board.notes.length} 条</small>
-      <button className="icon v-end" aria-pressed={!grid} title="列表与字段" onClick={()=>setGrid(false)}><List size={18}/></button>
+      <button className="icon v-end" aria-pressed={!grid} title="列表与字段" onClick={()=>{if(filter===2) setSearch('');setGrid(false)}}><List size={18}/></button>
       <button className="icon" aria-pressed={grid} title="网格" onClick={()=>setGrid(true)}><LayoutGrid size={18}/></button>
       <button className="primary" onClick={create}><Plus size={16}/>新建便签</button></header>
     <header className="pin-toolbar">
       <div className="actions">
         <button className="primary" onClick={() => void run('pin_clipboard')}><Pin size={16}/>置顶剪贴板</button>
-        <button className="secondary" onClick={() => void run('open_pins')}>显示便笺</button>
+        <button className="secondary" onClick={() => void run('open_pins')}>显示便签</button>
         {shortcut}
       </div>
       <label className="pin-auto">复制后自动置顶<input type="checkbox" className="switch" checked={autoPin}
         onChange={event => toggleAutoPin(event.target.checked)}/></label>
     </header>
-    {grid?<><nav className="v-tabs v-row">{['全部便签','已置顶','收藏','最近移除置顶'].map((name,j)=><button key={name} aria-pressed={j===filter} onClick={()=>{setFilter(j);editFavorite(undefined)}}>{name}</button>)}</nav>
+    {grid?<><nav className="v-tabs v-row">{['全部便签','已置顶','收藏','已取消置顶'].map((name,j)=><button key={name} aria-pressed={j===filter} onClick={()=>{if((filter===2)!==(j===2)) setSearch('');setFilter(j);editFavorite(undefined)}}>{name}</button>)}
+      <input type="search" className="pin-filter" aria-label="搜索便签" value={search}
+        onChange={e => setSearch(e.target.value)} placeholder={filter === 2 ? '搜索收藏标题' : '搜索便签内容'}/>
+    </nav>
     <div className="v-pin-scroll">
-    {filter===2?!board.unlocked?<UnlockFavorites open={openVault}/>:board.favorites.length?board.favorites.map(f=><div className="card v-row v-fav" key={f.id}><Star size={17}/><b>{f.title}</b><button className="icon v-end" onClick={()=>void run('copy_pin_favorite',{id:f.id},'已复制收藏')}>复制</button><button className="icon" title="移除收藏" onClick={()=>setDiscard(f.id)}><Trash2 size={16}/></button></div>):<div className="v-empty card">尚未收藏便签</div>
+    {filter===2?!board.unlocked?<UnlockFavorites open={openVault}/>:favorites.length?favorites.map(f=><div className="card v-row v-fav" key={f.id}><Star size={17}/><b>{f.title}</b><button className="icon v-end" onClick={()=>void run('copy_pin_favorite',{id:f.id},'已复制收藏')}>复制</button><button className="icon" title="移除收藏" onClick={()=>setDiscard(f.id)}><Trash2 size={16}/></button></div>):<div className="v-empty card">{needle ? '没有匹配的收藏' : '尚未收藏便签'}</div>
     :items.length?<div className="v-pin-grid">{items.map((n,j)=><article className="card v-pin" key={n.id}>
     <header className="v-row"><span className={['green','blue','gold','purple'][j%4]}><Clipboard size={16}/> {n.fields.length?n.fields.length+' 个字段':/^https?:/.test(n.text)?'链接':'文本'}</span>
     <button title={pinned(n)?'取消置顶':'重新置顶'} className="icon v-end" onClick={()=>void run(pinned(n)?'remove_pin':'repin',{id:n.id})}>{pinned(n)?<Pin size={15}/>:<PinOff size={15}/>}</button></header>
     <button className="pin-content" title="查看详情及拆分字段" onClick={()=>{select(n.id);setGrid(false)}}>{n.text}</button>
-    <footer className="v-row"><small>{time.format(n.pinned_at*1000)}</small><button title="收藏" className="icon v-end" onClick={()=>editFavorite(n.id)}><Star size={16}/></button><button className="icon" title="复制原文" onClick={()=>void copy(n)}><Copy size={16}/></button><button className="icon" title="删除" onClick={()=>setDiscard(n.id)}><Trash2 size={15}/></button></footer></article>)}</div>:<div className="v-empty card"><Pin/><b>这里还没有便签</b><button className="secondary" onClick={create}>写一张便签</button></div>}</div>
+    <footer className="v-row"><small>{time.format(n.pinned_at*1000)}</small><button title="收藏" className="icon v-end" onClick={()=>editFavorite(n.id)}><Star size={16}/></button><button className="icon" title="复制原文" onClick={()=>void copy(n)}><Copy size={16}/></button><button className="icon" title="删除" onClick={()=>setDiscard(n.id)}><Trash2 size={15}/></button></footer></article>)}</div>:<div className="v-empty card"><Pin/><b>{needle ? '没有匹配的便签' : '这里还没有便签'}</b>{needle && <button className="icon" onClick={()=>setSearch('')}>清空搜索</button>}<button className="secondary" onClick={create}>写一张便签</button></div>}</div>
     {favoriteId&&<Modal title="收藏便签" close={()=>editFavorite(undefined)}>{board.unlocked?<TitleForm save={title=>run('save_pin_favorite',{id:favoriteId,title},'已收藏')} close={()=>editFavorite(undefined)}/>:<UnlockFavorites open={openVault}/>}</Modal>}
     {discard&&<Modal title={filter===2?'移除这条收藏？':'删除这张便签？'} close={()=>setDiscard('')}><button className="danger v-end" onClick={()=>{void run(filter===2?'remove_pin_favorite':'discard_pin',{id:discard});setDiscard('')}}>确认删除</button></Modal>}
     </>:<div className="pin-workspace-body">
       <section className="pin-recent" aria-label="近期置顶">
-        <header><h2>近期置顶</h2><span>{board.notes.length} 条</span></header>
-        <div className="pin-recent-list">
-          {board.notes.length === 0 ? <p className="pin-list-empty">置顶剪贴板后，内容会出现在这里。</p>
-            : board.notes.map(note => <button key={note.id} className="pin-recent-row" aria-pressed={note.id === selected?.id}
+        <header><h2>近期置顶</h2><span>{matching.length} 条</span></header>
+        <input type="search" className="pin-list-search" aria-label="搜索便签" placeholder="搜索便签内容"
+          value={search} onChange={e => setSearch(e.target.value)}/>
+        <div className="pin-recent-list" onKeyDown={listNavigation}>
+          {matching.length === 0 ? <p className="pin-list-empty">{needle ? '没有匹配的便签' : '置顶剪贴板后，内容会出现在这里。'}</p>
+            : matching.map(note => <button key={note.id} className="pin-recent-row" aria-pressed={note.id === selected?.id}
               onClick={() => { select(note.id); editFavorite(undefined); }}>
               <span className="pin-recent-icon"><Clipboard size={16}/></span>
               <span><strong>{preview(note.text)}</strong><small>{time.format(note.pinned_at * 1000)} · {note.fields.length} 项</small></span>
@@ -135,7 +146,7 @@ export function PinWorkspace({ create, board, autoPin, toggleAutoPin, shortcut, 
         <NoteFields note={selected} copy={index => void copy(selected, index)}/>
         {selected.fields.length === 0 && <div className="pin-raw">{selected.text}</div>}
       </section> : <section className="pin-detail pin-empty">
-        <Clipboard size={27}/><h2>暂无便笺</h2><p>从近期列表选择一条便笺，即可查看和复制内容。</p>
+        <Clipboard size={27}/><h2>{needle ? '没有匹配的便签' : '暂无便签'}</h2>{needle ? <button className="icon" onClick={()=>setSearch('')}>清空搜索</button> : <button className="secondary" onClick={create}>写一张便签</button>}
       </section>}
     </div>}
     {notice && <output className="vault-notice" role="status">{notice}</output>}

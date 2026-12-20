@@ -113,7 +113,9 @@ pub fn list_quick_notes(
     window: WebviewWindow,
     desktop: State<Desktop>,
 ) -> Result<serde_json::Value> {
-    from(&window, "main")?;
+    if window.label() != "launcher" || (titles_only != Some(true) && search.is_none()) {
+        from(&window, "main")?;
+    }
     let inner = desktop.state.lock().unwrap();
     let records = &inner.session.as_ref().ok_or(LOCKED)?.records;
     if let Some(search) = search {

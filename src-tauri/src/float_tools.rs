@@ -87,6 +87,15 @@ fn opacity(w: &WebviewWindow, value: f64) -> tauri::Result<()> {
     Ok(())
 }
 fn popup(w: &WebviewWindow, locked: bool, top: bool) -> tauri::Result<()> {
+    let hidden = w
+        .state::<crate::Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .hidden_menu
+        .clone();
     let menu = Menu::new(w)?;
     for (id, text) in [
         ("copy", "复制图片     ⌘/Ctrl C"),
@@ -123,6 +132,9 @@ fn popup(w: &WebviewWindow, locked: bool, top: bool) -> tauri::Result<()> {
         ("closeAll", "关闭所有贴图…"),
         ("close", "关闭当前贴图     Esc"),
     ] {
+        if hidden.iter().any(|key| key == id) {
+            continue;
+        }
         if id.is_empty() {
             menu.append(&PredefinedMenuItem::separator(w)?)?;
         } else {
@@ -210,4 +222,79 @@ pub fn recover_positions(app: &AppHandle) {
     for w in floats(app) {
         let _ = fit(&w, false);
     }
+}
+
+#[tauri::command]
+pub async fn manage_floats(
+    window: WebviewWindow,
+    app: AppHandle,
+    action: String,
+    label: Option<String>,
+) -> Result<Vec<serde_json::Value>> {
+    crate::from(&window, "main")?;
+    let mut windows = floats(&app);
+    windows.sort_by_key(|w| w.label().to_owned());
+    match action.as_str() {
+        "list" => {}
+        "show" | "hide" | "close" => {
+            let target = windows
+                .iter()
+                .find(|w| Some(w.label()) == label.as_deref())
+                .ok_or("贴图已经关闭")?;
+            match action.as_str() {
+                "show" => {
+                    target
+                        .set_ignore_cursor_events(false)
+                        .map_err(|e| e.to_string())?;
+                    target.show().map_err(|e| e.to_string())?;
+                    let _ = fit(target, false);
+                    let _ = target.set_focus();
+                    let _ = target.emit("float-command", "restored");
+                }
+                "hide" => target.hide().map_err(|e| e.to_string())?,
+                _ => target.destroy().map_err(|e| e.to_string())?,
+            }
+        }
+        "tile" if !windows.is_empty() => {
+            let m = window
+                .current_monitor()
+                .map_err(|e| e.to_string())?
+                .ok_or("找不到显示器")?;
+            let area = m.work_area();
+            let cols = (windows.len() as f64).sqrt().ceil() as u32;
+            let rows = (windows.len() as u32).div_ceil(cols);
+            let cell = [area.size.width / cols, area.size.height / rows];
+            for (i, w) in windows.iter().enumerate() {
+                let image = float_for(w, &app.state::<Screenshots>())?;
+                let base = crate::float_zoom::initial(image.width(), image.height());
+                let z = (cell[0] as f64 / base[0]).min(cell[1] as f64 / base[1]) / m.scale_factor();
+                let zoom = (z * 0.94).clamp(0.1, 1.0);
+                let pos = |i: u32, s: u32, b: f64| {
+                    (i * s) as i32 + ((s as f64 - b * zoom * m.scale_factor()) / 2.).round() as i32
+                };
+                w.set_position(tauri::PhysicalPosition::new(
+                    area.position.x + pos(i as u32 % cols, cell[0], base[0]),
+                    area.position.y + pos(i as u32 / cols, cell[1], base[1]),
+                ))
+                .map_err(|e| e.to_string())?;
+                let _ = w.set_ignore_cursor_events(false);
+                let _ = w.show();
+                w.emit("float-command", format!("tile:{zoom}"))
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        "tile" => {}
+        _ => return Err("未知贴图操作".into()),
+    }
+    let mut items = Vec::new();
+    for w in windows {
+        if action == "close" && Some(w.label()) == label.as_deref() {
+            continue;
+        }
+        if let Ok(image) = float_for(&w, &app.state::<Screenshots>()) {
+            items.push(serde_json::json!({"label":w.label(),"width":image.width(),"height":image.height(),
+                "visible":w.is_visible().unwrap_or(false),"url":crate::screenshots::thumbnail(&image)?}));
+        }
+    }
+    Ok(items)
 }

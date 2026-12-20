@@ -1,0 +1,554 @@
+/* Shared navigation and interaction surfaces */
+.workspace.desktop5 {
+  --panel-tint: color-mix(in srgb, var(--workspace-base) 70%, var(--white));
+  --lift: 0 2px 4px #19345705, 0 8px 22px #19345706;
+  --gap: 15px;
+}
+.workspace.desktop5[data-appearance='paper'] {
+  --workspace-base: #f4f8fe;
+  --workspace-rail: #f8fbff;
+  --muted: #576982;
+  --blue: #225fce;
+}
+.desktop5 .rail {
+  padding-inline: 13px;
+}
+.desktop5 .rail nav {
+  flex: none;
+}
+.desktop5 .rail .brand {
+  font-size: 18px;
+  padding-block: 4px;
+}
+.desktop5 .rail .brand img {
+  width: 32px;
+  height: 32px;
+}
+.desktop5 .rail .create-anywhere {
+  margin: 18px 4px 2px;
+  height: 36px;
+  flex: none;
+  justify-content: center;
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--blue) 18%, transparent);
+}
+.desktop5 .nav-item[aria-current] {
+  font-weight: 650;
+  background: color-mix(in srgb, var(--blue) 12%, var(--white));
+}
+.desktop5 .rail-settings {
+  margin-bottom: 12px;
+}
+.desktop5 .v-group {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.desktop5 .v-profile {
+  padding: 14px 7px 0;
+}
+.desktop5 .v-avatar {
+  background: var(--selected);
+  color: var(--blue);
+}
+.desktop5 .v-top {
+  background: color-mix(in srgb, var(--white) 54%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--line) 65%, transparent);
+}
+.desktop5 .v-search {
+  width: clamp(230px, 25vw, 360px);
+  height: 33px;
+  border-radius: 10px;
+}
+.desktop5 .v-top .icon {
+  width: 30px;
+  height: 30px;
+}
+.desktop5 :is(.card, .quick-notes, .vault-workspace, .pin-workspace-body, .settings-tabs) {
+  box-shadow: var(--lift);
+}
+.desktop5 :is(.v-title, .network-head) h1,
+.desktop5 .settings-heading h1 {
+  font-size: 22px;
+}
+.desktop5 button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.desktop5
+  :is(
+    .create-option,
+    .v-item,
+    .quick-note-row,
+    .vault-record,
+    .settings-tabs button,
+    .nav-item,
+    .studio-strip button
+  ):hover {
+  background-color: color-mix(in srgb, var(--blue) 7%, var(--white));
+}
+.desktop5 .create-dialog {
+  width: min(400px, 90vw);
+}
+.create-option {
+  display: flex;
+  width: 100%;
+  padding: 14px 12px;
+  gap: 16px;
+  text-align: left;
+  background: none;
+  color: var(--ink);
+  border: 0;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.create-option svg,
+.v-list header > svg {
+  color: var(--blue);
+}
+.create-option + .create-option {
+  margin-top: 4px;
+}
+.desktop5 .v-compose kbd {
+  color: inherit;
+  font-size: 11px;
+  background: transparent;
+  border-color: currentColor;
+}
+.desktop5 .v-palette .v-commands button[aria-current='true'] {
+  box-shadow: inset 3px 0 var(--blue);
+}
+.desktop5 .v-commands > p {
+  padding: 24px;
+  text-align: center;
+}
+
+/* Paper dove over a lake */
+.v-home .v-hero {
+  --sky: #233961;
+  --mist: #1e3151;
+  --haze: #f2bda9;
+  --ridge: #465a97;
+  --water: #536fa2;
+  --near: #213862;
+  --trail: #c4d9ff;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  height: 164px;
+  padding: 22px 28px;
+  background: var(--mist);
+  border-radius: 18px;
+  box-shadow: var(--lift);
+}
+:is([data-appearance='paper'], [data-appearance='silver_mist']) .v-hero {
+  --sky: #adcffb;
+  --mist: #e5f1ff;
+  --haze: #fff7e1;
+  --ridge: #839fdf;
+  --water: #c0d9f8;
+  --near: #6894d5;
+  --trail: #5483cf;
+  color: #142f56;
+}
+.v-hero .horizon {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: min(100%, 966px);
+  height: 100%;
+  z-index: -1;
+  pointer-events: none;
+}
+.v-hero .home-date {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.82;
+  gap: 7px;
+}
+.desktop5 .v-hero h1 {
+  margin: 7px 0 16px;
+  font-size: 28px;
+  letter-spacing: -0.04em;
+}
+.desktop5 .v-hero .primary {
+  background: var(--blue);
+  color: var(--accent-on);
+}
+.desktop5 .v-hero .secondary {
+  background: #ffffff24;
+  color: inherit;
+  border-color: #ffffff42;
+}
+.desktop5:is([data-appearance='paper'], [data-appearance='silver_mist']) .v-hero .secondary {
+  background: #ffffffad;
+  border-color: #ffffff80;
+}
+.desktop5 .v-quick {
+  gap: 0;
+  padding: 7px;
+  border-radius: 15px;
+  border: 1px solid var(--line);
+  background: var(--card-surface);
+  box-shadow: var(--lift);
+}
+.desktop5 .v-quick button {
+  height: 56px;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  border-radius: 9px;
+}
+.desktop5 .v-quick button:hover {
+  background: var(--selected);
+  color: var(--blue);
+}
+.v-quick small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.desktop5 .v-lists {
+  grid-template-columns: 1.14fr 1fr;
+}
+.desktop5 .v-list {
+  padding: 0 16px 14px;
+  min-height: 270px;
+  border-radius: 16px;
+}
+.v-list header {
+  gap: 8px;
+}
+.v-list header button {
+  font-weight: 400;
+}
+.home-entries .v-item {
+  gap: 11px;
+  height: 50px;
+  padding: 0 8px;
+  font-weight: 550;
+  border-radius: 8px;
+}
+.home-entries .v-item > svg {
+  color: var(--muted);
+}
+.home-entries .v-item + .v-item {
+  border: 0;
+}
+.home-entries .v-item small {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.home-entries .v-empty {
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--panel-tint);
+}
+.home-entries .v-empty:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+[data-list='pins'] .home-entries {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+[data-list='pins'] .v-empty {
+  grid-column: 1 / -1;
+}
+.desktop5 [data-list='pins'] .v-item {
+  --paper: #ffca57;
+  background: color-mix(in srgb, var(--paper) 18%, var(--white));
+  position: relative;
+  height: 96px;
+  display: block;
+  padding: 13px;
+  border-radius: 5px 12px 12px 12px;
+}
+.desktop5 [data-list='pins'] .v-item:nth-child(2) {
+  --paper: #69cbb9;
+}
+.desktop5 [data-list='pins'] .v-item:nth-child(3) {
+  --paper: #92baff;
+}
+.desktop5 [data-list='pins'] .v-item:nth-child(4) {
+  --paper: #ba9afa;
+}
+[data-list='pins'] .v-item > span {
+  display: block;
+  position: absolute;
+  inset: 14px 31px auto 12px;
+}
+[data-list='pins'] .v-item small {
+  margin-top: 20px;
+}
+[data-list='pins'] .v-item > svg {
+  position: absolute;
+  right: 10px;
+  top: 12px;
+}
+[data-list='pins'] .v-item > .v-end {
+  top: auto;
+  bottom: 12px;
+  opacity: 0.6;
+}
+.desktop5 [data-list='pins'] .v-item:hover {
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.desktop5 .v-summary {
+  min-height: 68px;
+  padding: 10px 16px;
+}
+.v-summary > div:first-of-type {
+  min-width: 0;
+}
+.v-summary > div:first-of-type small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.v-summary button {
+  flex: none;
+}
+
+/* Reading, search, selection and tools */
+.desktop5 .pin-workspace .v-tabs {
+  gap: clamp(9px, 1.4vw, 19px);
+  flex-wrap: wrap;
+}
+.desktop5 input.pin-filter {
+  margin-left: auto;
+  width: clamp(150px, 19vw, 250px);
+  padding: 7px 11px;
+  font-size: 13px;
+}
+.desktop5 .v-pin {
+  border-radius: 12px;
+  border-top: 3px solid var(--selected-line);
+}
+.desktop5 .v-pin:has(header .green) {
+  border-top-color: var(--teal);
+}
+.desktop5 .v-pin:has(header .gold) {
+  border-top-color: var(--warning-ink);
+}
+.desktop5 .v-pin:has(header .purple) {
+  border-top-color: #ae91ed;
+}
+.desktop5 .v-pin .pin-content {
+  line-height: 1.65;
+}
+.desktop5 :is(.quick-note-index, .vault-spaces, .studio-desk aside) {
+  background: var(--panel-tint);
+}
+.desktop5 :is(.quick-note-row, .vault-record, .studio-strip button, .settings-tabs button)[aria-pressed='true'] {
+  background: var(--selected);
+  color: var(--ink);
+  box-shadow: inset 3px 0 var(--blue);
+}
+.desktop5 :is(.quick-note-row, .vault-record) {
+  border-radius: 9px;
+}
+.desktop5 .quick-note-title {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.desktop5 .quick-notes.v-focus .quick-note-detail {
+  width: 100%;
+  max-width: 850px;
+  margin-inline: auto;
+}
+.desktop5 .vault-access {
+  box-shadow: 0 20px 60px #17325d15;
+  border-radius: 22px;
+}
+.desktop5 .vault-access-mark {
+  height: 60px;
+  width: 60px;
+}
+.desktop5 .vault-access-heading h1 {
+  font-size: 24px;
+}
+.desktop5 .settings-tabs .muted {
+  padding: 12px;
+  font-size: 12px;
+}
+.desktop5 .network-tabs {
+  padding: 4px;
+  background: var(--panel-tint);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.desktop5 .network-tabs button {
+  border: 0;
+  border-radius: 8px;
+}
+.desktop5 .network-tabs button[aria-pressed='true'] {
+  background: var(--white);
+  color: var(--blue);
+  box-shadow: 0 1px 4px #12224218;
+}
+.desktop5 .studio-modes {
+  gap: 4px;
+  background: var(--card-surface);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  padding: 6px;
+}
+.desktop5 .studio-modes button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 10px;
+  color: var(--ink);
+  background: transparent;
+  padding: 14px 0;
+  gap: 8px;
+}
+.desktop5 .studio-modes button[data-current='true'] {
+  background: var(--selected);
+  color: var(--blue);
+  box-shadow: none;
+}
+.desktop5 .studio-desk {
+  height: clamp(310px, calc(100dvh - 312px), 900px);
+}
+.desktop5 .studio-tip {
+  min-height: 42px;
+  padding-inline: 4px;
+}
+.desktop5 .studio-strip button {
+  border-radius: 9px;
+}
+
+@media (max-width: 1060px) {
+  .desktop5 .v-list {
+    padding-inline: 11px;
+  }
+  .desktop5 .v-list header {
+    gap: 4px;
+  }
+  .desktop5 .v-list header h2 {
+    font-size: 14px;
+  }
+  .desktop5 .v-quick button {
+    padding-inline: 7px;
+  }
+  .desktop5 .v-summary {
+    gap: 9px;
+  }
+  .desktop5 .v-summary > div + div {
+    padding-left: 9px;
+  }
+  .desktop5 .studio-modes button {
+    flex-direction: column;
+    padding-block: 10px;
+  }
+  .desktop5 .studio-desk {
+    height: clamp(310px, calc(100dvh - 322px), 900px);
+  }
+}
+@media (max-width: 920px) {
+  .desktop5 .v-quick {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .desktop5 .v-quick button {
+    height: 49px;
+  }
+  .desktop5 .rail {
+    padding-inline: 8px;
+  }
+  .desktop5 .v-hero {
+    height: 140px;
+    padding-inline: 19px;
+  }
+  .desktop5 .v-hero h1 {
+    font-size: 24px;
+  }
+  .desktop5 [data-list='pins'] .v-item small {
+    font-size: 10px;
+  }
+  .desktop5 .v-list header button {
+    padding-inline: 3px;
+  }
+  .desktop5 .v-list header > svg {
+    display: none;
+  }
+  .desktop5 .studio-modes button {
+    font-size: 12px;
+  }
+  .desktop5 .studio-desk {
+    height: clamp(290px, calc(100dvh - 302px), 900px);
+  }
+  .desktop5 .v-hero .horizon {
+    max-width: 790px;
+  }
+  .desktop5 .v-summary small {
+    font-size: 11px;
+  }
+}
+@media (max-height: 680px) {
+  .desktop5 .rail .create-anywhere {
+    margin-top: 0;
+  }
+  .desktop5 .rail .v-rail-head {
+    min-height: 41px;
+  }
+  .desktop5 .rail .v-profile {
+    padding-top: 7px;
+  }
+  .desktop5 .rail .rail-settings {
+    margin-bottom: 5px;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desktop5 :is(.nav-item, .v-quick button, .v-item, .create-option, .studio-modes button) {
+    transition:
+      background-color 0.16s,
+      color 0.16s,
+      box-shadow 0.16s;
+  }
+  .desktop5
+    .main
+    > :is(
+      .v-home,
+      .studio,
+      .pin-workspace,
+      .settings-page,
+      .vault-workspace,
+      .vault-access,
+      .network-recovery,
+      .quick-notes
+    ):not([hidden]) {
+    animation: workspace-enter 0.17s ease-out;
+  }
+  @keyframes workspace-enter {
+    from {
+      opacity: 0.5;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+}
+.desktop5 .pin-list-search {
+  width: auto;
+  min-width: 0;
+  margin: 4px 10px 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+@media (max-height: 640px) {
+  .desktop5 .studio-desk {
+    height: calc(100dvh - 270px);
+  }
+}
+
+.launcher .v-palette {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none;
+  margin: 0; border: none; border-radius: 0; box-shadow: none;
+}
+.launcher .v-palette > div { display: flex; flex-direction: column; height: 100%; }
+.launcher .v-commands { flex: 1; min-height: 0; max-height: none; }
+.launcher .v-palette label { padding: 18px 20px; }
+.launcher .v-palette footer { padding-block: 10px; background: var(--panel-tint); }
+.setting-found { outline: 2px solid var(--blue); outline-offset: -2px; border-radius: 9px; background: var(--selected); }

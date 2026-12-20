@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
+  ZoomIn,
   GripVertical,
   Redo2,
   SquareDashed,
@@ -39,6 +40,7 @@ const tools = [
   { id: 'pixelate', label: '马赛克', icon: Grid2X2 },
   { id: 'step', label: '步骤编号', icon: ListOrdered },
   { id: 'highlight', label: '高亮', icon: Focus },
+  { id: 'magnify', label: '局部放大', icon: ZoomIn },
   { id: 'crop', label: '裁剪', icon: Crop },
 ] as const;
 type Tool = (typeof tools)[number]['id'];
@@ -56,6 +58,7 @@ const hotkeys: Record<string, Tool | 'select'> = {
   n: 'step',
   c: 'crop',
   f: 'highlight',
+  z: 'magnify',
 };
 const strokeTools = new Set<Tool>(['arrow', 'line', 'rectangle', 'ellipse', 'draw', 'marker']);
 const strokeWidths = [2, 4, 8];
@@ -276,6 +279,16 @@ function draw(context: CanvasRenderingContext2D, mark: Mark) {
           context.fillText(mark.caption, caption.x + caption.padding, y, caption.w - caption.padding * 2);
         }
       }
+      break;
+    }
+    case 'magnify': {
+      if (w <= 2 || h <= 2) break;
+      context.roundRect(x,y,w,h,Math.min(w,h,24)/4);
+      context.save();
+      context.clip();
+      context.drawImage(context.canvas,x+w/4,y+h/4,w/2,h/2,x,y,w,h);
+      context.restore();
+      context.stroke();
       break;
     }
     case 'highlight':

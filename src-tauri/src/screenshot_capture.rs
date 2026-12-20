@@ -517,6 +517,7 @@ pub async fn begin_scroll_screenshot(
             let started = Instant::now();
             let mut frames = 1;
             let mut skipped = false;
+            let mut rejected = 0usize;
             let show = |image: &RgbaImage, count: usize, miss: bool| {
                 #[cfg(target_os = "macos")]
                 if let Some(tray) = worker.tray_by_id("desktop") {
@@ -575,6 +576,7 @@ pub async fn begin_scroll_screenshot(
                         skipped = false;
                     }
                     Err(_) => {
+                        rejected += 1;
                         if !skipped {
                             show(&joined, frames, true)
                         }
@@ -585,7 +587,7 @@ pub async fn begin_scroll_screenshot(
                 show(&joined, frames, false);
             }
             let result = crate::screenshots::commit_long(&screenshots, joined, frames)?;
-            Ok::<_, String>((result, skipped))
+            Ok::<_, String>((result, skipped, frames, rejected))
         })
         .await;
         crate::capture_hud::hide(&handle);
@@ -603,13 +605,13 @@ pub async fn begin_scroll_screenshot(
         };
         let _ = show_overlay(&overlay);
         match result {
-            Ok(Ok((image, skipped))) => {
+            Ok(Ok((image, skipped, frames, rejected))) => {
                 let _ = handle.emit_to(OVERLAY, "screenshot-ready", &image);
                 if skipped {
                     let _ = handle.emit_to(
                         OVERLAY,
                         "screenshot-error",
-                        "末段未能可靠对齐。已保留成功拼接的内容。",
+                        format!("已保留 {frames} 帧，末段未完成。跳过 {rejected} 帧未对齐画面，请减慢滚动速度后重试。"),
                     );
                 }
             }

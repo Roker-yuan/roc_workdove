@@ -1,3 +1,4 @@
+import { listNavigation } from './listNavigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { lazy, Suspense } from 'react';
@@ -172,10 +173,10 @@ export function QuickNotes({
     return () => window.clearTimeout(timer);
   }, [draft, dirty, busy, error, save]);
 
-  function create() {
+  function create(body = '') {
     void run(async () => {
       const note = await invoke<Note>('change_quick_note', {
-        change: { type: 'save', id: null, title: '', body: '', sensitive: false },
+        change: { type: 'save', id: null, title: body ? '截图识别' : '', body, sensitive: false },
       });
       setNotes((previous) => [preview(note), ...(previous ?? [])]);
       setSearch('');
@@ -226,6 +227,7 @@ export function QuickNotes({
     if (!active || !request || !notes || changing || operation.current) return;
     handled();
     if (request === 'newnote') create();
+    else if (request.startsWith('ocr:')) create(request.slice(4));
     else {
       const note = notes.find((n) => n.id === request.slice(5));
       if (note) select(note);
@@ -276,7 +278,7 @@ export function QuickNotes({
           {focus ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
           {focus ? '退出专注' : '专注模式'}
         </button>
-        <button className="primary" disabled={!notes || changing} onClick={create}>
+        <button className="primary" disabled={!notes || changing} onClick={()=>create()}>
           <Plus size={16} />
           新建随手记
         </button>
@@ -293,7 +295,7 @@ export function QuickNotes({
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
-          <div className="quick-note-list" aria-label="随手记列表">
+          <div className="quick-note-list" onKeyDown={listNavigation} aria-label="随手记列表">
             {matches?.map((note) => (
               <button
                 type="button"
@@ -537,7 +539,7 @@ export function QuickNotes({
               <NotebookPen size={30} aria-hidden="true" />
               <p>{notes?.length ? '选择一条随手记' : '把想记的事留在这里'}</p>
               {notes?.length === 0 && (
-                <button type="button" className="secondary" disabled={busy} onClick={create}>
+                <button type="button" className="secondary" disabled={busy} onClick={()=>create()}>
                   <Plus size={16} />
                   新建随手记
                 </button>
