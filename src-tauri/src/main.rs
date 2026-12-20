@@ -1,6 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod capture_hud;
+mod float_tools;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod float_zoom;
 #[cfg(target_os = "macos")]
 mod network_recovery;
 #[cfg(target_os = "macos")]
@@ -36,7 +40,7 @@ use tauri::{
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 use vault::{Result, Session};
@@ -342,6 +346,7 @@ fn lock_vault(window: WebviewWindow, app: AppHandle) -> Result<()> {
 fn background(app: AppHandle) {
     thread::spawn(move || {
         let mut previous_tick = SystemTime::now();
+        let mut cleanup = previous_tick;
         loop {
             thread::sleep(Duration::from_millis(420));
             let now = SystemTime::now();
@@ -352,6 +357,13 @@ fn background(app: AppHandle) {
                 let _ = app.emit_to("main", "workspace-resumed", ());
             }
             previous_tick = now;
+            if resumed || now.duration_since(cleanup).is_ok_and(|d| d.as_secs() > 300) {
+                screenshots::store::maintain(&app, false, false);
+                cleanup = now;
+                if resumed {
+                    float_tools::recover_positions(&app);
+                }
+            }
             let desktop = app.state::<Desktop>();
             let (expired, auto) = {
                 let inner = desktop.state.lock().unwrap();
@@ -408,12 +420,24 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updates::Updates::default())
+        .on_menu_event(|app, event| {
+            if let Some((label, action)) = event.id().as_ref().split_once(':') {
+                if label.starts_with(screenshots::FLOAT_PREFIX) {
+                    if let Some(w) = app.get_webview_window(label) {
+                        let _ = w.emit("float-command", action);
+                    }
+                }
+            }
+        })
         .manage(screenshots::Screenshots::default())
         .manage(screenshot_capture::Scrolling::default())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    if screenshot_settings::recording(app) {
                         return;
                     }
                     let capture = app
@@ -423,13 +447,29 @@ fn main() {
                         .unwrap()
                         .settings
                         .capture
-                        .shortcut
                         .clone();
-                    if screenshot_capture::shortcut(&capture).is_ok_and(|key| *shortcut == key) {
+                    if screenshot_capture::shortcut(&capture.shortcut).ok() == Some(*shortcut)
+                        && !capture.conflicts.iter().any(|v| v == "region")
+                    {
                         screenshot_capture::launch(app);
-                        return;
+                    } else if let Some(i) =
+                        capture.bindings.iter().enumerate().position(|(i, v)| {
+                            !capture.conflicts.contains(&i.to_string())
+                                && screenshot_capture::shortcut(v).ok() == Some(*shortcut)
+                        })
+                    {
+                        match i {
+                            0 => {
+                                let _ = pin(app, pins::read());
+                            }
+                            4 => screenshot_capture::launch_mode(app, "pin-clipboard"),
+                            5 => float_tools::group(app, "toggle"),
+                            _ => screenshot_capture::launch_mode(
+                                app,
+                                ["", "smart", "scroll", "ocr", "", "", "repeat"][i],
+                            ),
+                        }
                     }
-                    let _ = pin(app, pins::read());
                 })
                 .build(),
         )
@@ -453,16 +493,24 @@ fn main() {
             } else {
                 String::new()
             };
-            let hotkey_available = app
-                .global_shortcut()
-                .register(Shortcut::new(
-                    Some(Modifiers::ALT | Modifiers::SHIFT),
-                    Code::KeyV,
-                ))
-                .is_ok();
-            if let Ok(key) = screenshot_capture::shortcut(&settings.capture.shortcut) {
-                let _ = app.global_shortcut().register(key);
+            let capture = &mut settings.capture;
+            if !screenshot_capture::shortcut(&capture.shortcut)
+                .is_ok_and(|key| app.global_shortcut().register(key).is_ok())
+            {
+                capture.conflicts.push("region".into());
             }
+            for (i, v) in capture.bindings.iter().enumerate() {
+                if !v.is_empty()
+                    && !screenshot_capture::shortcut(v).is_ok_and(|key| {
+                        !app.global_shortcut().is_registered(key)
+                            && app.global_shortcut().register(key).is_ok()
+                    })
+                {
+                    capture.conflicts.push(i.to_string());
+                }
+            }
+            let hotkey_available =
+                !capture.bindings[0].is_empty() && !capture.conflicts.iter().any(|v| v == "0");
             app.manage(Desktop {
                 data: data.clone(),
                 state: Mutex::new(Inner {
@@ -473,6 +521,7 @@ fn main() {
                     ..Default::default()
                 }),
             });
+            screenshots::store::maintain(app.handle(), true, false);
             let handle = app.handle().clone();
             let result = bridge::start(data.join("bridge.json"), move |request| {
                 let desktop = handle.state::<Desktop>();
@@ -510,6 +559,23 @@ fn main() {
                 MenuItem::with_id(app, "stop-capture", "结束滚动截图", true, None::<&str>)?;
             let lock_item = MenuItem::with_id(app, "lock", "锁定保险库", true, None::<&str>)?;
             let exit = MenuItem::with_id(app, "quit", "退出 ROC Dove", true, None::<&str>)?;
+            let smart = MenuItem::with_id(app, "smart", "智能窗口截图", true, None::<&str>)?;
+            let repeat = MenuItem::with_id(app, "repeat", "重复上次选区", true, None::<&str>)?;
+            let paste =
+                MenuItem::with_id(app, "pin-clipboard", "剪贴板图片钉图", true, None::<&str>)?;
+            let toggle = MenuItem::with_id(
+                app,
+                "toggle-floats",
+                "隐藏 / 显示全部贴图",
+                true,
+                None::<&str>,
+            )?;
+            let restore =
+                MenuItem::with_id(app, "restore-floats", "恢复贴图交互", true, None::<&str>)?;
+            #[cfg(target_os = "macos")]
+            let diagnose = MenuItem::with_id(app, "diagnose", "快速网络诊断", true, None::<&str>)?;
+            #[cfg(target_os = "macos")]
+            let repair = MenuItem::with_id(app, "repair", "轻度网络修复…", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
@@ -517,12 +583,21 @@ fn main() {
                     &pin_item,
                     &show_notes,
                     &start_capture,
+                    &smart,
+                    &repeat,
                     &stop_capture,
+                    &paste,
+                    &toggle,
+                    &restore,
+                    #[cfg(target_os = "macos")]
+                    &diagnose,
+                    #[cfg(target_os = "macos")]
+                    &repair,
                     &lock_item,
                     &exit,
                 ],
             )?;
-            TrayIconBuilder::new()
+            TrayIconBuilder::with_id("desktop")
                 .icon(if cfg!(target_os = "macos") {
                     Image::from_bytes(include_bytes!("../icons/tray.png"))?
                 } else {
@@ -539,6 +614,15 @@ fn main() {
                         let _ = show_pins(app);
                     }
                     "start-capture" => screenshot_capture::launch(app),
+                    id @ ("smart" | "repeat" | "pin-clipboard") => {
+                        screenshot_capture::launch_mode(app, id)
+                    }
+                    "toggle-floats" => float_tools::group(app, "toggle"),
+                    "restore-floats" => float_tools::group(app, "restore"),
+                    #[cfg(target_os = "macos")]
+                    id @ ("diagnose" | "repair") => {
+                        network_recovery::quick_action(app, id == "repair")
+                    }
                     "stop-capture" => {
                         screenshot_capture::stop_scroll(app);
                     }
@@ -596,6 +680,8 @@ fn main() {
             #[cfg(target_os = "macos")]
             network_recovery::network_recovery,
             #[cfg(target_os = "macos")]
+            network_recovery::check_service,
+            #[cfg(target_os = "macos")]
             network_recovery::save_network_log,
             #[cfg(target_os = "macos")]
             network_recovery::stop_switch,
@@ -630,16 +716,21 @@ fn main() {
             screenshots::recognize_screenshot,
             screenshots::copy_screenshot_text,
             screenshots::pin_screenshot,
+            float_tools::float_tool,
+            float_tools::copy_float_text,
+            float_zoom::zoom_floating_screenshot,
             screenshots::floating_screenshot,
             screenshots::copy_floating_screenshot,
             screenshot_capture::close_desktop_screenshot,
             screenshot_capture::show_screenshot_overlay,
             screenshot_capture::screenshot_overlay_state,
+            screenshot_settings::shortcut_recording,
             screenshot_settings::set_screenshot_preference,
             screenshot_settings::choose_screenshot_folder,
             screenshot_capture::begin_scroll_screenshot,
             screenshot_capture::crop_screenshot_region,
             screenshot_capture::list_screenshot_windows,
+            screenshot_capture::smart_windows,
             screenshot_capture::capture_screenshot_windows,
             open_pin_vault,
             hide_pins,

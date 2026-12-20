@@ -21,9 +21,8 @@ import { VaultWorkspace, type VaultData } from './VaultWorkspace';
 import { VaultAccess } from './VaultAccess';
 import './vault.css';
 import { FloatingNotes, PinWorkspace, emptyPinBoard, type PinBoard } from './PinWorkspace';
-import { ScreenshotWorkspace, defaultCapturePreferences } from './ScreenshotWorkspace';
+import { displayCaptureShortcut, ScreenshotWorkspace, defaultCapturePreferences } from './ScreenshotWorkspace';
 import { ScreenshotOverlay } from './ScreenshotOverlay';
-import { ScreenshotFloat } from './ScreenshotFloat';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
 import { AppUpdateDialog, AppUpdates, useAppUpdates } from './AppUpdates';
 import { QuickNotes } from './QuickNotes';
@@ -208,7 +207,7 @@ function App() {
   const backgroundUrl = background && background.id === backgroundId ? background.url : undefined;
   const [notice, setNotice] = useState('');
   const [browserBusy, setBrowserBusy] = useState(false);
-  const lookAndFeel = mac ? 'Option' : 'Alt';
+  const pinShortcut = displayCaptureShortcut(status.settings.capture?.bindings?.[0] ?? 'Alt+Shift+V', mac);
 
   useNativeEvent<Status>('vault-changed', setStatus);
   useNativeEvent<string>('note-save-error', setNotice);
@@ -361,7 +360,7 @@ function App() {
           <span className="v-avatar">{ui.name.trim().slice(0, 2) || 'RD'}</span>
           <span className="rail-label">
             {displayName}
-            <small>v{status.appVersion || '0.6.0'}</small>
+            <small>v{status.appVersion || '0.6.3'}</small>
           </span>
           <Command className="rail-label v-end" size={14} />
         </button>
@@ -446,10 +445,8 @@ function App() {
               openVault={() => go('vault')}
               shortcut={
                 status.hotkeyAvailable ? (
-                  <span className="pin-shortcut" aria-label={lookAndFeel + ' Shift V'}>
-                    <kbd>{lookAndFeel}</kbd>
-                    <kbd>Shift</kbd>
-                    <kbd>V</kbd>
+                  <span className="pin-shortcut">
+                    <kbd>{pinShortcut || '已停用'}</kbd>
                   </span>
                 ) : (
                   <small className="muted">快捷键已被占用</small>
@@ -501,7 +498,13 @@ function App() {
                 <ScreenshotWorkspace
                   settings={status.settings.capture ?? defaultCapturePreferences}
                   mac={mac}
-                  update={(capture) => setStatus((prev) => ({ ...prev, settings: { ...prev.settings, capture } }))}
+                  update={(capture) =>
+                    setStatus((prev) => ({
+                      ...prev,
+                      hotkeyAvailable: !capture.conflicts?.includes('0'),
+                      settings: { ...prev.settings, capture },
+                    }))
+                  }
                 />
               }
               status={status}
@@ -509,7 +512,7 @@ function App() {
               notify={setNotice}
               chrome={chrome}
               backgroundUrl={backgroundUrl}
-              shortcut={lookAndFeel + ' + Shift + V'}
+              shortcut={pinShortcut || '已停用'}
               lock={() => perform('lock_vault')}
               goToVault={() => go('vault')}
               updates={<AppUpdates updates={updates} />}
@@ -578,8 +581,6 @@ createRoot(document.getElementById('root')!).render(
     <ScreenshotOverlay mac={mac} />
   ) : windowLabel === 'pins' ? (
     <FloatingWindow />
-  ) : windowLabel.startsWith('screenshot-float-') ? (
-    <ScreenshotFloat />
   ) : (
     <App />
   ),

@@ -17,6 +17,13 @@ pub enum Format {
 #[serde(default, rename_all = "camelCase")]
 pub struct ScreenshotSettings {
     pub shortcut: String,
+    pub bindings: [String; 7],
+    pub after_capture: String,
+    pub retain_days: u32,
+    pub thumbnail: bool,
+    pub sensitivity: u32,
+    #[serde(skip_deserializing)]
+    pub conflicts: Vec<String>,
     pub format: Format,
     pub prefix: String,
     pub folder: Option<PathBuf>,
@@ -29,6 +36,12 @@ impl Default for ScreenshotSettings {
     fn default() -> Self {
         Self {
             shortcut: "Alt+Shift+S".into(),
+            bindings: ["V", "A", "W", "T", "P", "H", "R"].map(|k| format!("Alt+Shift+{k}")),
+            conflicts: Vec::new(),
+            after_capture: "edit".into(),
+            retain_days: 0,
+            thumbnail: true,
+            sensitivity: 100,
             format: Format::Png,
             prefix: "ROC Dove".into(),
             folder: None,
@@ -43,6 +56,11 @@ impl Default for ScreenshotSettings {
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum CapturePreference {
     Shortcut(String),
+    Binding((usize, String)),
+    AfterCapture(String),
+    RetainDays(u32),
+    Thumbnail(bool),
+    Sensitivity(u32),
     Format(Format),
     Prefix(String),
     Sound(bool),
@@ -61,10 +79,29 @@ pub async fn set_screenshot_preference(
     from(&window, "main")?;
     let current = desktop.state.lock().unwrap().settings.capture.clone();
     let mut updated = current.clone();
+    let index = match &preference {
+        CapturePreference::Binding((i, _)) if *i < 7 => Some(*i),
+        CapturePreference::Binding(_) => return Err("未知快捷键".into()),
+        _ => None,
+    };
     match preference {
         CapturePreference::Shortcut(value) => {
             shortcut(&value)?;
             updated.shortcut = value;
+        }
+        CapturePreference::Binding((i, value)) => updated.bindings[i] = value,
+        CapturePreference::AfterCapture(value)
+            if matches!(value.as_str(), "edit" | "pin" | "copy" | "save") =>
+        {
+            updated.after_capture = value
+        }
+        CapturePreference::RetainDays(days) if matches!(days, 0 | 1 | 7 | 30) => {
+            updated.retain_days = days
+        }
+        CapturePreference::Thumbnail(on) => updated.thumbnail = on,
+        CapturePreference::Sensitivity(n) => updated.sensitivity = n.clamp(40, 200),
+        CapturePreference::AfterCapture(_) | CapturePreference::RetainDays(_) => {
+            return Err("无效截图偏好".into())
         }
         CapturePreference::Format(value) => updated.format = value,
         CapturePreference::Prefix(value) => {
@@ -84,13 +121,40 @@ pub async fn set_screenshot_preference(
         CapturePreference::HistoryEnabled(value) => updated.history_enabled = value,
         CapturePreference::ClearFolder => updated.folder = None,
     }
-    let previous = shortcut(&current.shortcut)?;
-    let replacement = shortcut(&updated.shortcut)?;
+    let before = index
+        .map(|i| current.bindings[i].as_str())
+        .unwrap_or(&current.shortcut);
+    let after = index
+        .map(|i| updated.bindings[i].as_str())
+        .unwrap_or(&updated.shortcut);
+    let previous = if before.is_empty() {
+        None
+    } else {
+        Some(shortcut(before)?)
+    };
+    let replacement = if after.is_empty() {
+        None
+    } else {
+        Some(shortcut(after)?)
+    };
+    let slot = index.map(|i| i.to_string()).unwrap_or("region".into());
+    let had_key = !current.conflicts.contains(&slot);
     if previous != replacement {
-        app.global_shortcut()
-            .register(replacement)
-            .map_err(|_| "快捷键已被占用，请录入其他组合。")?;
-        let _ = app.global_shortcut().unregister(previous);
+        if let Some(key) = replacement {
+            if updated
+                .bindings
+                .iter()
+                .enumerate()
+                .any(|(i, v)| Some(i) != index && shortcut(v).ok() == Some(key))
+                || (index.is_some() && shortcut(&updated.shortcut).ok() == Some(key))
+            {
+                return Err("与现有快捷键重复，请先修改另一个操作。".into());
+            }
+            app.global_shortcut()
+                .register(key)
+                .map_err(|_| "快捷键已被占用，请录入其他组合。")?;
+        }
+        updated.conflicts.retain(|v| v != &slot);
     }
     let saved = {
         let mut inner = desktop.state.lock().unwrap();
@@ -98,16 +162,31 @@ pub async fn set_screenshot_preference(
         settings.capture = updated.clone();
         desktop.settings(&mut inner, settings)
     };
-    if saved.is_err() && previous != replacement {
-        let _ = app.global_shortcut().unregister(replacement);
-        let _ = app.global_shortcut().register(previous);
+    if previous != replacement {
+        let drop_key = if saved.is_err() {
+            replacement
+        } else if had_key {
+            previous
+        } else {
+            None
+        };
+        if let Some(key) = drop_key {
+            let _ = app.global_shortcut().unregister(key);
+        }
     }
     saved?;
-    if !updated.history_enabled {
-        use tauri::{Emitter, Manager};
-        app.state::<crate::screenshots::Screenshots>()
-            .forget_history();
-        let _ = app.emit_to("main", "shot-history-changed", ());
+    if index == Some(0) {
+        desktop.state.lock().unwrap().hotkey_available =
+            replacement.is_some() && !updated.conflicts.contains(&slot);
+    }
+    if current.history_enabled != updated.history_enabled
+        || current.retain_days != updated.retain_days
+    {
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::screenshots::store::maintain(&app, false, true)
+        })
+        .await
+        .map_err(|_| "同步历史失败")?;
     }
     Ok(updated)
 }
@@ -164,5 +243,46 @@ pub fn sound(_: &AppHandle) {
             None,
             SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
         );
+    }
+}
+
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[tauri::command]
+pub fn shortcut_recording(window: WebviewWindow, enabled: bool) -> Result<()> {
+    from(&window, "main")?;
+    RECORDING.store(enabled, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+pub fn recording(app: &AppHandle) -> bool {
+    use tauri::{Emitter, Manager};
+    if !RECORDING.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    if let Some(main) = app
+        .get_webview_window("main")
+        .filter(|v| v.is_focused().unwrap_or(false))
+    {
+        let _ = main.emit("shortcut-conflict", ());
+        return true;
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrate_and_parse_defaults() {
+        let settings: ScreenshotSettings =
+            serde_json::from_str(r#"{"shortcut":"Ctrl+Shift+7","historyEnabled":false}"#).unwrap();
+        assert_eq!(settings.shortcut, "Ctrl+Shift+7");
+        assert!(!settings.history_enabled);
+        assert_eq!(settings.retain_days, 0);
+        assert_eq!(settings.after_capture, "edit");
+        let mut seen = std::collections::HashSet::new();
+        for key in settings.bindings {
+            assert!(seen.insert(shortcut(&key).unwrap().id()));
+        }
+        assert_eq!(seen.len(), 7);
     }
 }

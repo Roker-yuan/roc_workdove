@@ -2,6 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
+  Pin,
+  Star,
+  Repeat2,
   Scan,
   ScanText,
   GalleryVerticalEnd,
@@ -23,9 +26,9 @@ import {
 import { Modal, mac } from './Workspace';
 import { displayCaptureShortcut, type CapturePreferences } from './ScreenshotWorkspace';
 import './studio.css';
-type Shot = { id: string; thumbnail: string; width: number; height: number; created: number };
+type Shot = { favorite?: boolean; id: string; thumbnail: string; width: number; height: number; created: number };
 const modes = [
-  ['region', '区域截图', Scan, '拖动选择区域 · 方向键微调位置'],
+  ['region', '区域截图', Scan, '单击识别窗口 · 拖动框选 · 方向键微调'],
   ['window', '窗口截图', AppWindow, '选择一个或多个窗口'],
   ['full', '整屏截图', Maximize, '截取鼠标所在屏幕'],
   ['scroll', '滚动长图', GalleryVerticalEnd, '框选后向下滚动，再按截图快捷键结束'],
@@ -122,7 +125,11 @@ export function CaptureGallery({
     const key = shot?.id;
     async function perform() {
       try {
-        if (action === 'edit' || modes.some((m) => m[0] === action)) {
+        if (action === 'paste' || action === 'toggle') {
+          await invoke('float_tool', { action: action === 'paste' ? 'clipboard' : 'toggle' });
+          return;
+        }
+        if (action === 'repeat' || action === 'smart' || action === 'edit' || modes.some((m) => m[0] === action)) {
           await invoke('capture_from_workspace', { mode: action, id: action === 'edit' ? key : null });
           return;
         }
@@ -134,6 +141,7 @@ export function CaptureGallery({
           action: action === 'ocr-current' ? 'ocr' : action,
           id: key,
         });
+        if (action === 'favorite') set(await invoke<Shot[]>('shot_history'));
         if (action === 'copy') notify('已复制截图');
         if (action === 'ocr-current' && key) {
           if (value?.trim()) {
@@ -173,7 +181,18 @@ export function CaptureGallery({
       <header className="v-row v-title">
         <h1>截图</h1>
         <kbd>{shortcut}</kbd>
-        <button className="secondary v-end" onClick={preferences}>
+        <button className="icon v-end" disabled={busy} onClick={() => run('repeat')} title="重复上次选区">
+          <Repeat2 size={16} />
+          重复
+        </button>
+        <button className="icon" disabled={busy} onClick={() => run('paste')} title="剪贴板图片直接钉图">
+          <Pin size={16} />
+          钉图
+        </button>
+        <button className="icon" disabled={busy} onClick={() => run('toggle')} title="隐藏或显示所有贴图">
+          显隐
+        </button>
+        <button className="secondary" onClick={preferences}>
           <Settings2 size={15} />
           截图偏好
         </button>
@@ -245,7 +264,18 @@ export function CaptureGallery({
               <small>
                 {shot.width} × {shot.height} px
               </small>
-              <button className="icon v-end" disabled={busy} onClick={() => run('copy')}>
+              <button
+                className="icon v-end"
+                disabled={busy}
+                title={shot.favorite ? '取消收藏' : '收藏截图'}
+                onClick={() => run('favorite')}
+              >
+                <Star size={16} fill={shot.favorite ? '#eaae32' : 'none'} />
+              </button>
+              <button className="icon" disabled={busy} title="钉在桌面" onClick={() => run('pin')}>
+                <Pin size={16} />
+              </button>
+              <button className="icon" disabled={busy} onClick={() => run('copy')}>
                 <Copy size={16} />
                 复制
               </button>
@@ -287,7 +317,11 @@ export function CaptureGallery({
                     {s.width} × {s.height}
                   </small>
                 </span>
-                {i === 0 && <small className="v-end">最新</small>}
+                {s.favorite ? (
+                  <Star size={14} fill="#eaae32" className="v-end" />
+                ) : (
+                  i === 0 && <small className="v-end">最新</small>
+                )}
               </button>
             ))}
             {!list.length && (
@@ -299,7 +333,9 @@ export function CaptureGallery({
           </div>
           <footer>
             <progress max={64} value={used} />
-            <small>本次运行 · {used.toFixed(1)} / 64 MiB</small>
+            <small>
+              {prefs.retainDays ? prefs.retainDays + ' 天' : '本次运行'} · {used.toFixed(1)} / 64 MiB
+            </small>
           </footer>
         </aside>
       </div>
@@ -307,8 +343,8 @@ export function CaptureGallery({
         标注快捷键　<kbd>A</kbd> 箭头　<kbd>R</kbd> 矩形　<kbd>T</kbd> 文字　<kbd>X</kbd> 遮挡　<kbd>↵</kbd> 复制
       </div>
       {clear && (
-        <Modal title="清空本次截图记录？" close={() => ask(false)}>
-          <p>已保存到磁盘的图片不受影响。</p>
+        <Modal title="清空所有截图记录和收藏？" close={() => ask(false)}>
+          <p>本机历史也会清除，单独保存的图片不受影响。</p>
           <button
             className="danger"
             onClick={() => {

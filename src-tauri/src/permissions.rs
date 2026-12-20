@@ -9,7 +9,7 @@ extern "C" {
 }
 
 pub fn needs_screen(mode: Option<&str>) -> bool {
-    !mode.is_some_and(|m| m == "clipboard" || m.starts_with("edit:"))
+    !mode.is_some_and(|m| m == "clipboard" || m.starts_with("float:") || m.starts_with("edit:"))
 }
 
 pub fn screen_allowed() -> bool {
@@ -77,7 +77,9 @@ fn on_main(window: WebviewWindow, action: &str) -> Result<serde_json::Value> {
         _ => return Err("未知权限操作".into()),
     };
     if native(code) == 0 {
-        return Err("请从「应用程序」启动 ROC Dove，或手动打开系统设置中的「隐私与安全性」。".into());
+        return Err(
+            "请从「应用程序」启动 ROC Dove，或手动打开系统设置中的「隐私与安全性」。".into(),
+        );
     }
     Ok(serde_json::Value::Null)
 }
@@ -86,10 +88,18 @@ fn on_main(window: WebviewWindow, action: &str) -> Result<serde_json::Value> {
 mod tests {
     #[test]
     fn local_edits_skip_screen_consent() {
-        for mode in ["edit:abc", "clipboard"] {
+        for mode in ["edit:abc", "clipboard", "float:screenshot-float-example"] {
             assert!(!super::needs_screen(Some(mode)));
         }
-        for mode in ["region", "window", "full", "ocr", "scroll"] {
+        for mode in [
+            "region",
+            "window",
+            "full",
+            "ocr",
+            "scroll",
+            "hot:smart",
+            "repeat",
+        ] {
             assert!(super::needs_screen(Some(mode)));
         }
         assert!(super::needs_screen(None));

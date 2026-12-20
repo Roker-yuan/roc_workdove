@@ -490,11 +490,26 @@ mod tests {
 }
 
 #[tauri::command]
-pub async fn save_network_log(window: tauri::WebviewWindow, text: String) -> Result<bool, String> {
+pub async fn save_network_log(
+    window: tauri::WebviewWindow,
+    text: String,
+    summary: Option<String>,
+) -> Result<bool, String> {
     crate::from(&window, "main")?;
     let json = text.starts_with('{')
         && serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v["records"].is_array());
-    let ext = if json { "json" } else { "txt" };
+    if summary.as_ref().is_some_and(|v| {
+        !json || !v.starts_with("ROC Dove · 网络诊断") || v.len() > 8 * 1024 * 1024
+    }) {
+        return Err("诊断包内容无效".into());
+    }
+    let ext = if summary.is_some() {
+        "zip"
+    } else if json {
+        "json"
+    } else {
+        "txt"
+    };
     if text.len() > 8 * 1024 * 1024 || !(json || text.starts_with("ROC Dove · 网络诊断")) {
         return Err("报告内容无效。".into());
     }
@@ -513,7 +528,12 @@ pub async fn save_network_log(window: tauri::WebviewWindow, text: String) -> Res
     if path.extension().and_then(|v| v.to_str()) != Some(ext) {
         return Err("请保留报告文件扩展名。".into());
     }
-    std::fs::write(path, text).map_err(|_| "保存失败，请选择其他位置。")?;
+    let bytes = if let Some(summary) = summary {
+        diagnostic_zip(&text, &summary).map_err(|_| "生成诊断包失败")?
+    } else {
+        text.into_bytes()
+    };
+    std::fs::write(path, bytes).map_err(|_| "保存失败，请选择其他位置。")?;
     Ok(true)
 }
 
@@ -564,4 +584,109 @@ pub fn client_states(
             ))
         })
         .collect())
+}
+
+pub fn quick_action(app: &tauri::AppHandle, repair: bool) {
+    use tauri::Manager;
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if repair&&!app.dialog().message("将检测网络，仅在个人代理已退出且本机代理连续拒绝连接时关闭对应的失效代理。请先保存工作，确认允许修改。").title("ROC Dove · 轻度网络修复").buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancel).blocking_show(){return}
+        let Ok(guard) = BUSY.try_lock() else {
+            app.dialog().message("网络急救箱正在运行。").show(|_| {});
+            return;
+        };
+        let data = app
+            .state::<crate::Desktop>()
+            .data
+            .join("network-baseline-v1.json");
+        let mut steps = vec![execute(Mode::Check, false, "", &[], &data, |_| {})];
+        if repair {
+            steps.push(execute(Mode::Light, false, "", &[], &data, |_| {}));
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            steps.push(execute(Mode::Check, false, "", &[], &data, |_| {}));
+        }
+        drop(guard);
+        let _ = app.emit_to("main", "quick-network", &steps);
+        if let Some(report) = steps.last() {
+            app.dialog()
+                .message(format!(
+                    "系统访问  {}\n国内站点  {}\n代理  {}\n路由  {}\n\n详见网络急救箱的诊断历史。",
+                    report.system, report.domestic, report.proxy, report.routes
+                ))
+                .title(if repair {
+                    "ROC Dove · 修复后复测"
+                } else {
+                    "ROC Dove · 网络诊断"
+                })
+                .show(|_| {});
+        }
+    });
+}
+
+fn probe_url(raw: &str) -> Result<String, String> {
+    let u = url::Url::parse(raw.trim()).map_err(|_| "请输入完整的 HTTPS 或 HTTP 地址")?;
+    if !matches!(u.scheme(), "http" | "https")
+        || u.host_str().is_none()
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+        || raw.len() > 512
+    {
+        return Err("仅支持不带账号、查询参数和片段的 HTTP 或 HTTPS 地址。".into());
+    }
+    Ok(u.to_string())
+}
+#[tauri::command]
+pub async fn check_service(
+    window: tauri::WebviewWindow,
+    address: String,
+    validate: bool,
+) -> Result<String, String> {
+    crate::from(&window, "main")?;
+    let url = probe_url(&address)?;
+    if validate {
+        return Ok(url);
+    }
+    tauri::async_runtime::spawn_blocking(move || health::system_web(&url))
+        .await
+        .map_err(|_| "检测服务失败".into())
+}
+
+fn diagnostic_zip(text: &str, summary: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::{Cursor, Write};
+    let mut z = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, body) in [("timeline.json", text), ("diagnostics.txt", summary)] {
+        z.start_file(
+            name,
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )?;
+        z.write_all(body.as_bytes())?;
+    }
+    Ok(z.finish()?.into_inner())
+}
+
+#[cfg(test)]
+mod quick_tests {
+    #[test]
+    fn rejects_sensitive_addresses() {
+        for u in [
+            "file:///tmp/file",
+            "https://user:secret@example.org",
+            "https://example.org/?key=abc",
+            "https://example.org/#token",
+        ] {
+            assert!(super::probe_url(u).is_err());
+        }
+        assert!(super::probe_url("https://portal.example.org:8443/health").is_ok());
+    }
+    #[test]
+    fn bundle_contains_plain_summary_and_timeline() {
+        let data = super::diagnostic_zip("{}", "sample").unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        assert_eq!(archive.len(), 2);
+        assert_eq!(archive.by_name("timeline.json").unwrap().size(), 2);
+        assert_eq!(archive.by_name("diagnostics.txt").unwrap().size(), 6);
+    }
 }

@@ -491,13 +491,11 @@ export function SettingsPage<T extends SettingsStatus>({
               ].map(([name, key]) => (
                 <div className="settings-row" key={name}>
                   {name}
-                  <kbd>
-                    {key === 'Shift V' ? (mac ? 'Option' : 'Alt') : mac ? '⌘' : 'Ctrl'} {key}
-                  </kbd>
+                  <kbd>{key === 'Shift V' ? shortcut : (mac ? '⌘ ' : 'Ctrl ') + key}</kbd>
                 </div>
               ))}
               <button className="secondary" onClick={() => setSection('capture')}>
-                设置截图快捷键
+                管理全局快捷键
               </button>
             </Card>
           )}

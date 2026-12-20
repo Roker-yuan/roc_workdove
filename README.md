@@ -6,7 +6,7 @@ ROC Dove 是桌面置顶便笺和本地账号保险库。桌面端使用 Tauri 2
 
 ## 工作台
 
-按 Command/Ctrl + K 搜索功能、便签或已解锁的普通随手记，按 Command/Ctrl + N 新建随手记。保险库内按 Command/Ctrl + F 搜索账号。主题、字号和启动页可在设置中调整。详见 [0.6.0 更新说明](release-notes/v0.6.0.md)。
+按 Command/Ctrl + K 搜索功能、便签或已解锁的普通随手记，按 Command/Ctrl + N 新建随手记。保险库内按 Command/Ctrl + F 搜索账号。主题、字号和启动页可在设置中调整。详见 [0.6.3 更新说明](release-notes/v0.6.3.md)。
 
 ## 安装与使用
 

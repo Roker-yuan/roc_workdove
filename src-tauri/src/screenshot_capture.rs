@@ -23,6 +23,8 @@ pub struct Scrolling {
     snapshot: Mutex<Option<(u32, RgbaImage)>>,
     opening: AtomicBool,
     workspace_mode: Mutex<Option<String>>,
+    previous: Mutex<Option<Selection>>,
+    restore: AtomicBool,
     return_focus: Mutex<Option<Foreground>>,
 }
 
@@ -113,7 +115,7 @@ pub async fn capture_from_workspace(
     }
     if !matches!(
         mode.as_str(),
-        "region" | "scroll" | "ocr" | "window" | "full" | "clipboard"
+        "region" | "scroll" | "ocr" | "window" | "full" | "clipboard" | "smart" | "repeat"
     ) {
         return Err("未知截图模式。".into());
     }
@@ -140,23 +142,33 @@ pub async fn open_overlay(app: &AppHandle, mode: Option<String>) -> Result<()> {
             .emit_to(
                 "main",
                 "permission-needed",
-                mode.as_deref().unwrap_or("region"),
+                mode.as_deref()
+                    .unwrap_or("region")
+                    .trim_start_matches("hot:"),
             )
             .map_err(|_| "请在设置中开启屏幕录制权限。".into());
     }
     if let Some(mode) = mode {
-        if let Some(main) = app.get_webview_window("main") {
-            if main.hide().is_err() {
-                state.opening.store(false, Ordering::Release);
-                return Err("无法隐藏主窗口。".into());
+        let external = mode.starts_with("hot:") || mode.starts_with("float:");
+        *state.workspace_mode.lock().unwrap() = Some(mode.trim_start_matches("hot:").to_string());
+        if !external {
+            if let Some(main) = app.get_webview_window("main") {
+                if main.is_visible().unwrap_or(false) {
+                    if main.hide().is_err() {
+                        state.workspace_mode.lock().unwrap().take();
+                        state.opening.store(false, Ordering::Release);
+                        return Err("无法隐藏主窗口。".into());
+                    }
+                    state.restore.store(true, Ordering::Release);
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(Duration::from_millis(180))
+                    })
+                    .await;
+                }
             }
-            *state.workspace_mode.lock().unwrap() = Some(mode);
-            let _ = tauri::async_runtime::spawn_blocking(|| {
-                std::thread::sleep(Duration::from_millis(240))
-            })
-            .await;
         }
     }
+    crate::capture_hud::hide(app);
     let result = prepare_overlay(app).await;
     if result.is_err() {
         restore_workspace(app);
@@ -185,7 +197,11 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
         .clone();
     let editing = mode
         .as_deref()
-        .is_some_and(|m| m.starts_with("edit:") || m == "clipboard");
+        .is_some_and(|m| m.starts_with("edit:") || m.starts_with("float:") || m == "clipboard");
+    #[cfg(target_os = "macos")]
+    let pointer = crate::capture_hud::pointer_screen(app).await;
+    #[cfg(not(target_os = "macos"))]
+    let pointer = 0u32;
     let snapshot = tauri::async_runtime::spawn_blocking(move || {
         if editing{return Ok(true)}
         #[cfg(target_os = "macos")]
@@ -203,7 +219,7 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
                 (near(f64::from(y) * expected, f64::from(position.y)) || near(f64::from(y), f64::from(position.y)))
         };
         // If display coordinates differ across graphics APIs, keep capture and overlay on the primary display.
-        let matching = monitors.iter().find(same_display);
+        let matching = monitors.iter().find(|entry|pointer!=0 && entry.id().ok()==Some(pointer)).or_else(||monitors.iter().find(same_display));
         let monitor = matching.or_else(|| monitors.iter().find(|entry| entry.is_primary().unwrap_or(false)))
             .ok_or("找不到显示器。")?;
         let id = monitor.id().map_err(|_| "无法识别显示器。")?;
@@ -236,6 +252,18 @@ async fn prepare_overlay(app: &AppHandle) -> Result<()> {
         overlay.set_position(*target.position())?;
         overlay.set_size(*target.size())
     })();
+    #[cfg(target_os = "macos")]
+    {
+        let display = app
+            .state::<Scrolling>()
+            .snapshot
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|item| item.0)
+            .unwrap_or(pointer);
+        crate::capture_hud::locate(&overlay, display, -1);
+    }
     if positioned.is_err() {
         let _ = overlay.destroy();
         return Err("无法显示截图覆盖层。".into());
@@ -260,9 +288,18 @@ fn show_overlay(window: &WebviewWindow) -> Result<()> {
 }
 
 pub fn launch(app: &AppHandle) {
+    launch_mode(app, "region")
+}
+pub fn launch_mode(app: &AppHandle, mode: &str) {
+    let mode = mode.to_string();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = open_overlay(&app, None).await {
+        let result = match mode.as_str() {
+            "pin-clipboard" => crate::screenshots::pin_clipboard_image(app.clone()).await,
+            "region" => open_overlay(&app, None).await,
+            _ => open_overlay(&app, Some(format!("hot:{mode}"))).await,
+        };
+        if let Err(error) = result {
             app.dialog()
                 .message(error)
                 .title("ROC Dove · 桌面截图")
@@ -298,14 +335,9 @@ pub async fn close_desktop_screenshot(window: WebviewWindow) -> Result<()> {
 }
 
 fn restore_workspace(app: &AppHandle) {
-    if app
-        .state::<Scrolling>()
-        .workspace_mode
-        .lock()
-        .unwrap()
-        .take()
-        .is_some()
-    {
+    let state = app.state::<Scrolling>();
+    state.workspace_mode.lock().unwrap().take();
+    if state.restore.swap(false, Ordering::AcqRel) {
         crate::show_main(app);
     }
 }
@@ -334,6 +366,8 @@ pub struct ScreenPreview {
     monitor: u32,
     preview: Preview,
     shortcut: String,
+    after: String,
+    previous: Option<Selection>,
 }
 
 #[tauri::command]
@@ -351,6 +385,17 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Scrolling>();
         let mode = state.workspace_mode.lock().unwrap().clone();
+        if let Some(label) = mode.as_deref().and_then(|v| v.strip_prefix("float:")) {
+            let preview = app.state::<Screenshots>().edit_float(label)?;
+            return Ok(ScreenPreview {
+                mode: Some("edit".into()),
+                monitor: 0,
+                preview,
+                shortcut: settings.shortcut,
+                after: "edit".into(),
+                previous: None,
+            });
+        }
         if let Some(raw) = mode.as_deref().and_then(|v| v.strip_prefix("edit:")) {
             let preview = app
                 .state::<Screenshots>()
@@ -360,6 +405,8 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
                 monitor: 0,
                 preview,
                 shortcut: settings.shortcut,
+                after: "edit".into(),
+                previous: None,
             });
         }
         if mode.as_deref() == Some("clipboard") {
@@ -368,14 +415,24 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
                 monitor: 0,
                 preview: desktop_preview(&RgbaImage::new(1, 1))?,
                 shortcut: settings.shortcut,
+                after: "edit".into(),
+                previous: None,
             });
         }
         let snapshot = state.snapshot.lock().unwrap();
         let (id, image) = snapshot.as_ref().ok_or("桌面截图已关闭。")?;
+        let previous = state
+            .previous
+            .lock()
+            .unwrap()
+            .clone()
+            .filter(|v| v.monitor == *id);
         Ok(ScreenPreview {
             mode,
             monitor: *id,
             preview: desktop_preview(image)?,
+            after: settings.after_capture,
+            previous,
             shortcut: settings.shortcut,
         })
     })
@@ -383,7 +440,7 @@ pub async fn screenshot_overlay_state(window: WebviewWindow) -> Result<ScreenPre
     .map_err(|_| "无法读取桌面截图。")?
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct Selection {
     monitor: u32,
     left: f64,
@@ -460,6 +517,39 @@ pub async fn begin_scroll_screenshot(
             let started = Instant::now();
             let mut frames = 1;
             let mut skipped = false;
+            let show = |image: &RgbaImage, count: usize, miss: bool| {
+                #[cfg(target_os = "macos")]
+                if let Some(tray) = worker.tray_by_id("desktop") {
+                    let _ = tray.set_title(Some(format!(
+                        "{}{}",
+                        count,
+                        if miss { " !" } else { " 帧" }
+                    )));
+                }
+                let k = f64::min(252. / image.width() as f64, 300. / image.height() as f64);
+                let thumb = imageops::resize(
+                    image,
+                    (image.width() as f64 * k).max(1.) as u32,
+                    (image.height() as f64 * k).max(1.) as u32,
+                    imageops::FilterType::Nearest,
+                );
+                if let Ok(bytes) = crate::screenshots::encode(&thumb) {
+                    crate::capture_hud::display(
+                        &worker,
+                        bytes,
+                        selection.monitor,
+                        [
+                            selection.left,
+                            selection.top,
+                            selection.right,
+                            selection.bottom,
+                        ],
+                        count,
+                        miss,
+                    );
+                }
+            };
+            show(&joined, frames, false);
             while !controls.stop.load(Ordering::Acquire)
                 && started.elapsed() < Duration::from_secs(120)
             {
@@ -484,13 +574,25 @@ pub async fn begin_scroll_screenshot(
                         frames += 1;
                         skipped = false;
                     }
-                    Err(_) => skipped = true,
+                    Err(_) => {
+                        if !skipped {
+                            show(&joined, frames, true)
+                        }
+                        skipped = true;
+                        continue;
+                    }
                 }
+                show(&joined, frames, false);
             }
             let result = crate::screenshots::commit_long(&screenshots, joined, frames)?;
             Ok::<_, String>((result, skipped))
         })
         .await;
+        crate::capture_hud::hide(&handle);
+        #[cfg(target_os = "macos")]
+        if let Some(tray) = handle.tray_by_id("desktop") {
+            let _ = tray.set_title(None::<&str>);
+        }
         handle
             .state::<Scrolling>()
             .active
@@ -542,6 +644,7 @@ pub async fn crop_screenshot_region(
         let [x, y, width, height] = selection.region(image.width(), image.height())?;
         let frame = imageops::crop_imm(image, x, y, width, height).to_image();
         let result = commit(&handle.state::<Screenshots>(), frame, false)?;
+        *capture.previous.lock().unwrap() = Some(selection);
         Ok(result)
     })
     .await
@@ -632,4 +735,36 @@ pub async fn capture_screenshot_windows(
     })
     .await
     .map_err(|_| "窗口截图时发生错误。")?
+}
+
+#[tauri::command]
+pub async fn smart_windows(window: WebviewWindow, monitor: u32) -> Result<Vec<[f64; 4]>> {
+    from(&window, OVERLAY)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let screen = Monitor::all()
+            .map_err(|_| "显示器不可用")?
+            .into_iter()
+            .find(|m| m.id().ok() == Some(monitor))
+            .ok_or("显示器已断开")?;
+        let (x, y, w, h) = (
+            screen.x().unwrap_or(0) as f64,
+            screen.y().unwrap_or(0) as f64,
+            screen.width().unwrap_or(1) as f64,
+            screen.height().unwrap_or(1) as f64,
+        );
+        Ok(available_windows()?
+            .into_iter()
+            .filter_map(|win| {
+                let l = win.x().ok()? as f64 - x;
+                let t = win.y().ok()? as f64 - y;
+                let r = (l + win.width().ok()? as f64).min(w);
+                let b = (t + win.height().ok()? as f64).min(h);
+                let left = l.max(0.);
+                let top = t.max(0.);
+                (r - left >= 32. && b - top >= 24.).then_some([left / w, top / h, r / w, b / h])
+            })
+            .collect())
+    })
+    .await
+    .map_err(|_| "无法读取窗口位置")?
 }

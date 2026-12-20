@@ -22,7 +22,7 @@ export type EventLog = {
   target: string;
   symptom: string;
   outcome: string;
-  steps: { stage: string; text: string; data?: unknown }[];
+  steps: { at?: string; stage: string; text: string; data?: unknown }[];
   sample?: string;
   version: string;
   system: string;
@@ -38,7 +38,7 @@ export function entry(title: string, target = '未指定', sample = ''): EventLo
     outcome: '未确认',
     steps: [],
     sample,
-    version: '0.6.0',
+    version: '0.6.3',
     system: 'macOS',
   };
 }
@@ -48,22 +48,20 @@ function loadRecords(): EventLog[] {
     const current = localStorage.getItem(key2);
     const rows = JSON.parse(current ?? localStorage.getItem(key) ?? '[]');
     if (!Array.isArray(rows)) return [];
-    return rows
-      .slice(-50)
-      .flatMap((v): EventLog[] =>
-        typeof v === 'string'
-          ? [
-              {
-                ...entry('旧版记录'),
-                version: '旧版',
-                date: v.match(/\d{4}-\d\d-\d\dT[\d:.]+Z/)?.[0] || '',
-                steps: [{ stage: '历史', text: v }],
-              },
-            ]
-          : v && Array.isArray(v.steps)
-            ? [v]
-            : [],
-      );
+    return rows.slice(-50).flatMap((v): EventLog[] =>
+      typeof v === 'string'
+        ? [
+            {
+              ...entry('旧版记录'),
+              version: '旧版',
+              date: v.match(/\d{4}-\d\d-\d\dT[\d:.]+Z/)?.[0] || '',
+              steps: [{ stage: '历史', text: v }],
+            },
+          ]
+        : v && Array.isArray(v.steps)
+          ? [v]
+          : [],
+    );
   } catch {
     return [];
   }
@@ -136,6 +134,7 @@ export function NetworkLog({
       gateway: '网关',
       proxy: '代理',
       routes: '路由',
+      dns: 'DNS',
       system: '系统访问',
       domestic: '国内网站',
     })
@@ -143,33 +142,35 @@ export function NetworkLog({
       .map(([k, label]) => label + ' · ' + first[k] + ' → ' + last[k]);
     return '前后变化：' + (changed.join('\n') || '主要检查项无变化');
   }
-  const text = json
-    ? JSON.stringify({ records: chosen.map((r) => ({ ...r, comparison: differences(r) })) }, null, 2)
-    : 'ROC Dove · 网络诊断\n' +
-      chosen
-        .map((r) =>
-          [
-            r.date + ' · ' + r.title + ' · ' + r.version + ' · ' + r.system,
-            '编号 ' + r.id,
-            '切换路径：' + r.source + ' → ' + r.target,
-            '故障现象：' + r.symptom,
-            '实际结果：' + r.outcome,
-            r.sample,
-            differences(r),
-            ...r.steps.map((v) => v.text),
-          ]
-            .filter(Boolean)
-            .join('\n'),
-        )
-        .join('\n\n');
-  async function share(copy: boolean) {
+  const structured = JSON.stringify({ records: chosen.map((r) => ({ ...r, comparison: differences(r) })) }, null, 2);
+  const plain =
+    'ROC Dove · 网络诊断\n' +
+    chosen
+      .map((r) =>
+        [
+          r.date + ' · ' + r.title + ' · ' + r.version + ' · ' + r.system,
+          '编号 ' + r.id,
+          '切换路径：' + r.source + ' → ' + r.target,
+          '故障现象：' + r.symptom,
+          '实际结果：' + r.outcome,
+          r.sample,
+          differences(r),
+          ...r.steps.map((v) => v.text),
+        ]
+          .filter(Boolean)
+          .join('\n'),
+      )
+      .join('\n\n');
+  const text = json ? structured : plain;
+  async function share(copy: boolean, bundle = false) {
     setSaving(true);
     setFeedback('');
     try {
       if (copy) {
         await navigator.clipboard.writeText(text);
         setFeedback('已复制报告');
-      } else if (await invoke<boolean>('save_network_log', { text })) setFeedback('报告已保存');
+      } else if (await invoke<boolean>('save_network_log', bundle ? { text: structured, summary: plain } : { text }))
+        setFeedback(bundle ? '诊断包已保存' : '报告已保存');
     } catch (e) {
       setFeedback(copy ? '复制失败，请选中预览内容复制或导出 TXT。' : typeof e === 'string' ? e : '导出失败，请重试。');
     } finally {
@@ -258,6 +259,9 @@ export function NetworkLog({
             }}
           >
             {confirm ? '确认清空全部记录' : '清空记录'}
+          </button>
+          <button className="secondary" disabled={saving} onClick={() => share(false, true)}>
+            导出诊断包 ZIP
           </button>
           <button className="secondary" disabled={saving} onClick={() => share(true)}>
             <Copy size={15} />

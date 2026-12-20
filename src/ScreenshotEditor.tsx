@@ -697,13 +697,24 @@ export function ScreenshotEditor({
   const outline = mark && original ? visualBounds(original.naturalWidth, mark) : undefined;
   const currentTool = selected?.tool ?? tool;
   const usingMarker = currentTool === 'marker';
-  const toolbarLeft = Math.max(10, Math.min(style.left, innerWidth - toolbarSize.width - 10));
+
   const below = style.top + style.height + 12;
   const above = style.top - toolbarSize.height - 12;
+  const tight = above < 10 && below + toolbarSize.height > innerHeight - 10;
+  const side = tight
+    ? style.left + style.width + toolbarSize.width + 24 <= innerWidth
+      ? style.left + style.width + 12
+      : style.left >= toolbarSize.width + 24
+        ? style.left - toolbarSize.width - 12
+        : null
+    : null;
+  const toolbarLeft = side ?? Math.max(10, Math.min(style.left, innerWidth - toolbarSize.width - 10));
   const toolbarTop =
-    below + toolbarSize.height <= innerHeight - 10 || above < 10
-      ? Math.max(10, Math.min(below, innerHeight - toolbarSize.height - 10))
-      : above;
+    side !== null
+      ? Math.max(10, Math.min(style.top, innerHeight - toolbarSize.height - 10))
+      : below + toolbarSize.height <= innerHeight - 10 || above < 10
+        ? Math.max(10, Math.min(below, innerHeight - toolbarSize.height - 10))
+        : above;
   const canEditText = selected?.tool === 'text' || selected?.tool === 'step';
   const editorWidth = Math.min(250, innerWidth - 20);
   const editorAnchor = textEdit?.mark.from;

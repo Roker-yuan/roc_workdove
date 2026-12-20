@@ -71,3 +71,12 @@
   .network-head button { font-size:12px; padding:7px 8px; }
   .network-tabs button { padding:8px; }
 }
+.custom-probe,.net-timeline,.preflight{font-size:13px;color:var(--muted);line-height:1.65;margin:8px 0}
+.custom-probe summary,.net-timeline summary{cursor:pointer}
+.custom-probe[open],.preflight{border-radius:12px;background:var(--selected);padding:12px;color:var(--ink)}
+.custom-probe p,.preflight p{margin:6px 0}
+.custom-probe input{min-width:0;flex:1;padding:8px;background:var(--white);border:1px solid var(--line);border-radius:7px;color:var(--ink)}
+.net-timeline{padding-left:24px}
+.net-timeline>div{border-left:2px solid var(--selected-line);margin:8px 0;padding-left:12px}
+.net-timeline strong{color:var(--ink)}
+.network-log footer{flex-wrap:wrap}

@@ -1,3 +1,4 @@
+pub mod store;
 use crate::{
     from,
     screenshot_capture::OVERLAY,
@@ -72,7 +73,7 @@ pub struct Preview {
     url: String,
 }
 
-fn encode(image: &RgbaImage) -> Result<Vec<u8>> {
+pub(crate) fn encode(image: &RgbaImage) -> Result<Vec<u8>> {
     let mut output = Cursor::new(Vec::new());
     PngEncoder::new(&mut output)
         .write_image(
@@ -269,8 +270,12 @@ pub async fn read_screenshot_clipboard(
 
 #[tauri::command]
 pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool) -> Result<bool> {
-    from(&window, OVERLAY)?;
-    let picture = app.state::<Screenshots>().current()?;
+    let picture = if window.label().starts_with(FLOAT_PREFIX) && save {
+        float_for(&window, &app.state::<Screenshots>())?
+    } else {
+        from(&window, OVERLAY)?;
+        app.state::<Screenshots>().current()?
+    };
     let settings = app
         .state::<Desktop>()
         .state
@@ -331,6 +336,16 @@ pub async fn output_screenshot(window: WebviewWindow, app: AppHandle, save: bool
             copy_image(DynamicImage::ImageRgba8(picture.as_ref().clone()))?;
             copy_feedback(&app, &settings);
         }
+        #[cfg(target_os = "macos")]
+        if settings.thumbnail && window.label() == OVERLAY {
+            let handle = app.clone();
+            let thumb = picture.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Ok(bytes) = encode(&thumb) {
+                    crate::capture_hud::display(&handle, bytes, 0, [0.; 4], 0, false)
+                }
+            });
+        }
         remember_shot(&app, &picture);
         if save && settings.sound {
             screenshot_settings::sound(&app);
@@ -356,6 +371,7 @@ mod tests {
                     created,
                     width: 1,
                     height: 1,
+                    favorite: false,
                     thumbnail: String::new(),
                     pixels: Arc::new(RgbaImage::new(1, 1)),
                 },
@@ -392,6 +408,44 @@ mod tests {
     }
 
     #[test]
+    fn pins_edit_independently_and_favorites_survive_eviction() {
+        let state = Screenshots::default();
+        let first = Arc::new(RgbaImage::new(45, 18));
+        state
+            .floats
+            .lock()
+            .unwrap()
+            .insert("demo".into(), first.clone());
+        let preview = state.edit_float("demo").unwrap();
+        assert_eq!((preview.width, preview.height), (45, 18));
+        state
+            .replace_float("demo", imageops::rotate90(first.as_ref()))
+            .unwrap();
+        assert_eq!(state.current().unwrap().dimensions(), (45, 18));
+        assert_eq!(state.edit_float("demo").unwrap().height, 45);
+        state.remove_float("demo");
+        assert!(state.edit_float("demo").is_err());
+        let mut list = vec![];
+        for created in 0..16 {
+            push_shot(
+                &mut list,
+                Shot {
+                    created,
+                    id: uuid::Uuid::new_v4(),
+                    width: 45,
+                    height: 18,
+                    favorite: created == 0,
+                    thumbnail: String::new(),
+                    pixels: first.clone(),
+                },
+                usize::MAX,
+            )
+        }
+        assert_eq!(list.len(), 12);
+        assert_eq!(list[0].created, 15);
+        assert_eq!(list.last().unwrap().created, 0);
+    }
+    #[test]
     fn sticky_bars_are_kept_once() {
         let src = RgbaImage::from_fn(80, 150, |x, y| Rgba([x as u8, y as u8, (y * 3) as u8, 255]));
         let frame = |start: u32| {
@@ -418,6 +472,7 @@ mod tests {
         state.history.lock().unwrap().push(Shot {
             width: 64,
             height: 48,
+            favorite: false,
             thumbnail: String::new(),
             created: 0,
             id,
@@ -448,6 +503,7 @@ mod tests {
 pub const FLOAT_PREFIX: &str = "screenshot-float-";
 
 impl Screenshots {
+    #[cfg(test)]
     pub(crate) fn forget_history(&self) {
         self.history.lock().unwrap().clear();
     }
@@ -472,6 +528,26 @@ impl Screenshots {
         *self.session.lock().unwrap() = Session::default();
     }
 
+    pub fn replace_float(&self, label: &str, image: RgbaImage) -> Result<()> {
+        let mut map = self.floats.lock().unwrap();
+        *map.get_mut(label).ok_or("图片已关闭")? = Arc::new(image);
+        Ok(())
+    }
+    pub fn edit_float(&self, label: &str) -> Result<Preview> {
+        let image = self
+            .floats
+            .lock()
+            .unwrap()
+            .get(label)
+            .cloned()
+            .ok_or("图片已关闭")?;
+        let display = preview(&image, 0)?;
+        *self.session.lock().unwrap() = Session {
+            image: Some(image),
+            ..Session::default()
+        };
+        Ok(display)
+    }
     pub fn remove_float(&self, label: &str) {
         self.floats.lock().unwrap().remove(label);
     }
@@ -559,7 +635,11 @@ pub async fn copy_edited_screenshot(
         let image = decode_edited_png(&png)?;
         copy_image(image.clone())?;
         copy_feedback(&app, &settings);
-        remember_shot(&app, &image.into_rgba8());
+        #[cfg(target_os = "macos")]
+        if settings.thumbnail {
+            crate::capture_hud::display(&app, png, 0, [0.; 4], 0, false)
+        }
+        remember_shot(&app, &Arc::new(image.into_rgba8()));
         Ok(())
     })
     .await
@@ -597,12 +677,33 @@ pub fn copy_screenshot_text(window: WebviewWindow, text: String) -> Result<()> {
 
 #[tauri::command]
 pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()> {
-    use tauri::{WebviewUrl, WebviewWindowBuilder};
     from(&window, OVERLAY)?;
+    let image = app.state::<Screenshots>().current()?;
+    pin_image(app, image, true)
+}
+
+pub async fn pin_clipboard_image(app: AppHandle) -> Result<()> {
+    let picture = tauri::async_runtime::spawn_blocking(|| {
+        let ctx = ClipboardContext::new().map_err(|_| "无法访问剪贴板")?;
+        let item = ctx.get_image().map_err(|_| "剪贴板中没有图片")?;
+        let image = item.get_dynamic_image().map_err(|_| "无法解码剪贴板图片")?;
+        if image.width() == 0
+            || image.height() == 0
+            || u64::from(image.width()) * u64::from(image.height()) > MAX_PIXELS
+        {
+            return Err("图片尺寸超限");
+        }
+        Ok(image.into_rgba8())
+    })
+    .await
+    .map_err(|_| "读取图片失败")??;
+    pin_image(app, Arc::new(picture), true)
+}
+
+fn pin_image(app: AppHandle, image: Arc<RgbaImage>, remember: bool) -> Result<()> {
+    use tauri::{WebviewUrl, WebviewWindowBuilder};
     let state = app.state::<Screenshots>();
-    let image = state.current()?;
-    let (width, height) = (f64::from(image.width()), f64::from(image.height()));
-    let scale = (560.0 / width).min(520.0 / height).min(1.0);
+    let [width, height] = crate::float_zoom::initial(image.width(), image.height());
     let label = format!("{FLOAT_PREFIX}{}", uuid::Uuid::new_v4());
     {
         let mut floats = state.floats.lock().unwrap();
@@ -616,22 +717,29 @@ pub async fn pin_screenshot(window: WebviewWindow, app: AppHandle) -> Result<()>
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
-        .inner_size(
-            (width * scale).max(220.0),
-            (height * scale).max(100.0) + 36.0,
-        )
-        .min_inner_size(150.0, 90.0)
+        .decorations(false)
+        .resizable(false)
+        .shadow(true)
+        .inner_size(width.max(32.), height.max(32.))
+        .center()
         .accept_first_mouse(true)
         .build();
     if built.is_err() {
         state.remove_float(&label);
         return Err("无法打开截图贴图。".into());
     }
-    let _task = tauri::async_runtime::spawn_blocking(move || remember_shot(&app, &image));
+    #[cfg(target_os = "macos")]
+    if let Ok(window) = &built {
+        let i = state.floats.lock().unwrap().len().saturating_sub(1) as i32;
+        crate::capture_hud::locate(window, 0, i);
+    }
+    if remember {
+        tauri::async_runtime::spawn_blocking(move || remember_shot(&app, &image));
+    }
     Ok(())
 }
 
-fn float_for(window: &WebviewWindow, state: &Screenshots) -> Result<Arc<RgbaImage>> {
+pub(crate) fn float_for(window: &WebviewWindow, state: &Screenshots) -> Result<Arc<RgbaImage>> {
     state
         .floats
         .lock()
@@ -645,11 +753,38 @@ fn float_for(window: &WebviewWindow, state: &Screenshots) -> Result<Arc<RgbaImag
 pub async fn floating_screenshot(
     window: WebviewWindow,
     state: State<'_, Screenshots>,
-) -> Result<String> {
+) -> Result<(String, [f64; 2], u32, u32, u32)> {
     let picture = float_for(&window, &state)?;
-    tauri::async_runtime::spawn_blocking(move || preview(&picture, 0).map(|data| data.url))
-        .await
-        .map_err(|_| "无法加载贴图。")?
+    let sensitivity = window
+        .state::<Desktop>()
+        .state
+        .lock()
+        .unwrap()
+        .settings
+        .capture
+        .sensitivity;
+    tauri::async_runtime::spawn_blocking(move || {
+        let preview = if u64::from(picture.width()) * u64::from(picture.height()) <= 12_000_000 {
+            desktop_preview(&picture)
+        } else {
+            let scale = (12_000_000. / (picture.width() as f64 * picture.height() as f64)).sqrt();
+            let scaled = imageops::thumbnail(
+                picture.as_ref(),
+                ((picture.width() as f64 * scale) as u32).max(1),
+                ((picture.height() as f64 * scale) as u32).max(1),
+            );
+            desktop_preview(&scaled)
+        }?;
+        Ok((
+            preview.url,
+            crate::float_zoom::initial(picture.width(), picture.height()),
+            picture.width(),
+            picture.height(),
+            sensitivity,
+        ))
+    })
+    .await
+    .map_err(|_| "无法加载贴图。")?
 }
 
 #[tauri::command]
@@ -686,18 +821,19 @@ pub(crate) fn commit_long(
     Ok(display)
 }
 
-// Session-only. Do not write copies of screenshots to the user's disk.
+// In memory by default. Only the opt-in history store writes image files.
 #[derive(Serialize, Clone)]
 pub struct Shot {
     id: uuid::Uuid,
     created: u64,
     width: u32,
     height: u32,
+    favorite: bool,
     thumbnail: String,
     #[serde(skip)]
     pixels: Arc<RgbaImage>,
 }
-fn remember_shot(app: &AppHandle, image: &RgbaImage) {
+fn remember_shot(app: &AppHandle, image: &Arc<RgbaImage>) {
     let max = 64 * 1024 * 1024;
     if !app
         .state::<Desktop>()
@@ -718,15 +854,7 @@ fn remember_shot(app: &AppHandle, image: &RgbaImage) {
         );
         return;
     }
-    let scale = (440.0 / image.width() as f64)
-        .min(360.0 / image.height() as f64)
-        .min(1.0);
-    let thumb = imageops::thumbnail(
-        image,
-        ((image.width() as f64 * scale).round() as u32).max(1),
-        ((image.height() as f64 * scale).round() as u32).max(1),
-    );
-    let Ok(thumbnail) = png_data_url(&thumb) else {
+    let Ok(thumbnail) = thumbnail(image) else {
         return;
     };
     let shot = Shot {
@@ -734,8 +862,9 @@ fn remember_shot(app: &AppHandle, image: &RgbaImage) {
         created: crate::vault::now(),
         width: image.width(),
         height: image.height(),
+        favorite: false,
         thumbnail,
-        pixels: Arc::new(image.clone()),
+        pixels: Arc::clone(image),
     };
     let state = app.state::<Screenshots>();
     let mut list = state.history.lock().unwrap();
@@ -750,16 +879,30 @@ fn remember_shot(app: &AppHandle, image: &RgbaImage) {
     {
         return;
     }
+    let new_id = shot.id;
     push_shot(&mut list, shot, max);
+    if !list.iter().any(|s| s.id == new_id) {
+        let _ = app.emit_to("main", "shot-skipped", "截图已输出，收藏已占满历史容量。");
+    }
+    if store::save(app, &list).is_err() {
+        let _ = app.emit_to(
+            "main",
+            "shot-skipped",
+            "无法保存本机历史，请检查目录权限和磁盘空间。",
+        );
+    }
     drop(list);
     let _ = app.emit_to("main", "shot-history-changed", ());
 }
 
 fn push_shot(list: &mut Vec<Shot>, shot: Shot, max: usize) {
     list.insert(0, shot);
-    list.truncate(12);
-    while list.iter().map(|v| v.pixels.len()).sum::<usize>() > max {
-        list.pop();
+    while list.len() > 12 || list.iter().map(|v| v.pixels.len()).sum::<usize>() > max {
+        let i = list
+            .iter()
+            .rposition(|v| !v.favorite)
+            .unwrap_or(list.len() - 1);
+        list.remove(i);
     }
 }
 
@@ -782,6 +925,7 @@ pub async fn shot_history_action(
         let mut list = state.history.lock().unwrap();
         if action == "clear" {
             list.clear();
+            store::save(&app, &list)?;
             return Ok(None);
         }
         let i = list
@@ -790,10 +934,21 @@ pub async fn shot_history_action(
             .ok_or("该截图已不在记录中。")?;
         if action == "delete" {
             list.remove(i);
+            store::save(&app, &list)?;
+            return Ok(None);
+        }
+        if action == "favorite" {
+            list[i].favorite = !list[i].favorite;
+            list.sort_by_key(|s| (!s.favorite, std::cmp::Reverse(s.created)));
+            store::save(&app, &list)?;
             return Ok(None);
         }
         list[i].pixels.clone()
     };
+    if action == "pin" {
+        pin_image(app, image, false)?;
+        return Ok(None);
+    }
     tauri::async_runtime::spawn_blocking(move || match action.as_str() {
         "copy" => {
             copy_image(DynamicImage::ImageRgba8(image.as_ref().clone()))?;
@@ -805,4 +960,16 @@ pub async fn shot_history_action(
     })
     .await
     .map_err(|_| "无法访问截图。".to_string())?
+}
+
+fn thumbnail(image: &RgbaImage) -> Result<String> {
+    let scale = (440.0 / image.width() as f64)
+        .min(360.0 / image.height() as f64)
+        .min(1.0);
+    let thumb = imageops::thumbnail(
+        image,
+        ((image.width() as f64 * scale).round() as u32).max(1),
+        ((image.height() as f64 * scale).round() as u32).max(1),
+    );
+    png_data_url(&thumb)
 }

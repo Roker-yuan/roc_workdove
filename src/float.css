@@ -1,0 +1,168 @@
+* {
+  box-sizing: border-box;
+}
+body {
+  margin: 0;
+  font:
+    13px -apple-system,
+    system-ui,
+    sans-serif;
+}
+button {
+  font: inherit;
+  cursor: pointer;
+}
+button:focus-visible {
+  outline: 2px solid #78d8ff;
+}
+button:disabled {
+  opacity: 0.48;
+}
+/* The image is the entire window. Controls never take space from it. */
+.screenshot-float {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  background: #f6f7f9;
+}
+.screenshot-float:active {
+  cursor: grabbing;
+}
+.screenshot-float img {
+  display: block;
+  object-fit: contain;
+  pointer-events: none;
+  max-width: none;
+}
+.screenshot-float nav,
+.screenshot-float output {
+  position: absolute;
+  color: #fff;
+  background: rgba(24, 29, 38, 0.82);
+  border-radius: 16px;
+  box-shadow:
+    0 1px 5px #0002,
+    inset 0 0 0 1px #ffffff24;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+.screenshot-float nav {
+  display: flex;
+  top: min(7px, 3vh);
+  right: min(7px, 3vw);
+  padding: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s;
+}
+.screenshot-float[data-tools='true'] nav,
+.screenshot-float nav:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}
+.screenshot-float nav button {
+  border: none;
+  color: inherit;
+  background: transparent;
+  border-radius: 50%;
+  padding: 0;
+  width: 25px;
+  height: 25px;
+  display: grid;
+  place-items: center;
+}
+.screenshot-float nav button:hover {
+  background: #ffffff30;
+}
+.screenshot-float nav button:last-child:hover {
+  background: #d44942;
+}
+.screenshot-float nav svg {
+  width: 14px;
+  height: 14px;
+}
+.screenshot-float output {
+  pointer-events: none;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 4px 9px;
+  font:
+    600 12px/1.4 -apple-system,
+    system-ui,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+@media (max-width: 94px) {
+  .screenshot-float nav {
+    flex-direction: column;
+  }
+  .screenshot-float output {
+    font-size: 10px;
+    padding: 2px;
+  }
+}
+@media (max-width: 94px) and (max-height: 90px) {
+  .screenshot-float nav button:not(:last-child) {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .screenshot-float nav {
+    transition: none;
+  }
+}
+.screenshot-float::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  box-shadow: inset 0 0 0 1px #15203338;
+}
+.screenshot-float nav:hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+.screenshot-float aside {
+  position: absolute;
+  inset: 0;
+  background: #181e29eb;
+  backdrop-filter: blur(12px);
+  padding: 8px;
+  overflow: auto;
+  color: white;
+  cursor: auto;
+}
+.screenshot-float aside textarea {
+  width: 100%;
+  height: calc(100% - 40px);
+  resize: none;
+  padding: 8px;
+  user-select: text;
+  border-radius: 6px;
+  background: #fff;
+  color: #192333;
+}
+.screenshot-float aside button {
+  background: #ffffff28;
+  border: none;
+  color: white;
+  padding: 5px 9px;
+  margin: 3px;
+  border-radius: 6px;
+}
+.screenshot-float output {
+  max-width: 96vw;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+@media (max-width: 114px) {
+  .screenshot-float nav button:first-child {
+    display: none;
+  }
+}

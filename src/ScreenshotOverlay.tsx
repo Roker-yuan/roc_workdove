@@ -10,7 +10,7 @@ type Position = { x: number; y: number };
 type Rect = { left: number; top: number; right: number; bottom: number };
 type Anchor = { start: Position; handle?: string; rect?: Rect };
 type SelectedArea = { rect: Rect; capture: boolean; preview: ScreenshotPreview; id: number; revision: number };
-type OverlayState = ScreenPreview & { shortcut: string; mode?: string };
+type OverlayState = ScreenPreview & { shortcut: string; mode?: string; previous?: Rect; after?: string };
 const corners = ['nw', 'ne', 'sw', 'se'];
 const clamp = (value: number, min: number, max: number) => Math.min(Math.max(min, max), Math.max(min, value));
 const rectangle = (a: Position, b: Position): Rect => ({
@@ -68,6 +68,9 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [scrolling, setScrolling] = useState(false);
+  const [candidates, detect] = useState<Rect[]>([]);
+  const retry = useRef<Rect | null>(null);
+  const [retryVisible, offerRetry] = useState(false);
   const anchor = useRef<Anchor>(undefined);
   const arrowMove = useRef<{ rect: Rect; timer: number }>(undefined);
   const identity = useRef(0);
@@ -115,6 +118,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     let active = true;
     const ready = listen<ScreenshotPreview>('screenshot-ready', ({ payload }) => {
       setScrolling(false);
+      offerRetry(!!retry.current);
       setNotice(
         payload.frames > 1
           ? '已拼接 ' + payload.frames + ' 帧 · ' + payload.width + ' × ' + payload.height + ' 像素'
@@ -125,6 +129,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     const failure = listen<string>('screenshot-error', ({ payload }) => {
       setScrolling(false);
       setNotice(payload);
+      offerRetry(!!retry.current);
     });
     void Promise.all([ready, failure])
       .then(() => invoke<OverlayState>('screenshot_overlay_state'))
@@ -172,6 +177,32 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
         if (active) {
           await invoke('show_screenshot_overlay');
           if (!active) return;
+          if (screen.mode === 'repeat') {
+            const r = screen.previous;
+            if (r)
+              void commitSelection({
+                left: r.left * innerWidth,
+                top: r.top * innerHeight,
+                right: r.right * innerWidth,
+                bottom: r.bottom * innerHeight,
+              });
+            else setNotice('当前显示器没有上次选区，请重新框选。');
+          }
+          if (screen.mode === 'smart' || screen.mode === 'region' || !screen.mode) {
+            void invoke<number[][]>('smart_windows', { monitor: screen.monitor })
+              .then((rows) => {
+                if (active && Array.isArray(rows))
+                  detect(
+                    rows.map(([l, t, r, b]) => ({
+                      left: l * innerWidth,
+                      top: t * innerHeight,
+                      right: r * innerWidth,
+                      bottom: b * innerHeight,
+                    })),
+                  );
+              })
+              .catch(() => {});
+          }
           if (screen.mode === 'full') void commitSelection({ left: 0, right: innerWidth, top: 0, bottom: innerHeight });
           if (screen.mode === 'window')
             void perform(async () => setWindows(await invoke<ScreenshotWindow[]>('list_screenshot_windows')));
@@ -230,7 +261,31 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
       try {
         const preview = await invoke<ScreenshotPreview>('crop_screenshot_region', { selection: selection(rect) });
         const revision = ++identity.current;
-        setSelected({ rect, capture: true, preview, id: previous?.id ?? revision, revision });
+        const next = { rect, capture: true, preview, id: previous?.id ?? revision, revision };
+        if (
+          !previous &&
+          !launched.current &&
+          screen?.mode !== 'ocr' &&
+          screen?.mode !== 'scroll' &&
+          ['pin', 'copy', 'save'].includes(screen?.after || '')
+        ) {
+          launched.current = true;
+          try {
+            if (screen?.after === 'pin') {
+              await invoke('pin_screenshot');
+              close();
+              return;
+            }
+            if (await invoke<boolean>('output_screenshot', { save: screen?.after === 'save' })) {
+              close();
+              return;
+            }
+          } catch (error) {
+            setSelected(next);
+            throw error;
+          }
+        }
+        setSelected(next);
         if (!previous && !launched.current) {
           launched.current = true;
           if (screen?.mode === 'ocr') {
@@ -238,6 +293,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
             if (text.trim()) setRecognized(text);
             else setNotice('未识别到文字。');
           } else if (screen?.mode === 'scroll') {
+            retry.current = rect;
             setDraft(undefined);
             setScrolling(true);
             try {
@@ -329,6 +385,13 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
     anchor.current = undefined;
     const rect = rectAt(event, gesture);
     const start = gesture.rect;
+    if (!gesture.handle && !selected && rect.right - rect.left < 4 && rect.bottom - rect.top < 4) {
+      const hit = windowAt(gesture.start);
+      if (hit) {
+        void commitSelection(hit);
+        return;
+      }
+    }
     if (
       rect.right - rect.left < 4 ||
       rect.bottom - rect.top < 4 ||
@@ -347,6 +410,7 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
   function runAction(operation: ScreenshotAction, editedPng?: ArrayBuffer) {
     return perform(async () => {
       if (operation === 'scroll' && selected?.capture) {
+        retry.current = selected.rect;
         setScrolling(true);
         try {
           await invoke('begin_scroll_screenshot', { selection: selection(selected.rect) });
@@ -370,6 +434,10 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
   }
 
   const standalone = screen?.mode === 'edit' || screen?.mode === 'clipboard';
+  function windowAt(at: Position) {
+    return candidates.find((r) => r.left <= at.x && r.right >= at.x && r.top <= at.y && r.bottom >= at.y);
+  }
+  const auto = cursor && !selected && !draft && !windows ? windowAt(cursor) : undefined;
   const rect = draft ?? selected?.rect;
   const size =
     selected && !draft
@@ -425,10 +493,38 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
       {standalone && (
         <div className="six-studio">{screen?.mode === 'edit' ? '继续标注 · 输出新副本' : '剪贴板图片'}　 Esc 退出</div>
       )}
-      {cursor && screen && !standalone && !windows && !recognized && (!selected || draft) && (
+      {cursor && screen && !standalone && !windows && !recognized && (!selected || draft) && (!auto || !!draft) && (
         <Lens pos={cursor} source={backdrop.current} />
       )}
-      {!rect && <div className="capture-dim" />}
+      {!rect && !auto && <div className="capture-dim" />}
+      {auto && (
+        <div className="capture-frame smart-outline" style={boxStyle(auto)}>
+          <span>
+            {Math.round(((auto.right - auto.left) / innerWidth) * (screen?.preview.width || 0))} ×{' '}
+            {Math.round(((auto.bottom - auto.top) / innerHeight) * (screen?.preview.height || 0))}
+          </span>
+        </div>
+      )}
+      {retryVisible && retry.current && !scrolling && (
+        <button
+          className="retry-long"
+          disabled={busy}
+          onClick={() =>
+            void perform(async () => {
+              if (!retry.current) return;
+              setScrolling(true);
+              try {
+                await invoke('begin_scroll_screenshot', { selection: selection(retry.current) });
+              } catch (e) {
+                setScrolling(false);
+                throw e;
+              }
+            })
+          }
+        >
+          重新采集长图
+        </button>
+      )}
       {rect && (
         <div className="capture-frame" style={boxStyle(rect)}>
           {size && (
@@ -504,7 +600,9 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
                   ? '框选滚动区域 · 再按截图快捷键结束'
                   : screen.mode === 'ocr'
                     ? '框选需要识别的文字'
-                    : '拖动框选 · Esc 退出'}
+                    : auto
+                      ? '单击窗口 · 拖动框选'
+                      : '拖动框选 · Esc 退出'}
           </span>
           {!standalone && (
             <button
@@ -556,6 +654,8 @@ export function ScreenshotOverlay({ mac }: { mac: boolean }) {
           onCapture={(result) => {
             center(result);
             setWindows(undefined);
+            if (screen?.after === 'pin') void runAction('pin');
+            if (screen?.after === 'copy' || screen?.after === 'save') void runAction(screen.after);
           }}
           onClose={() => setWindows(undefined)}
         />

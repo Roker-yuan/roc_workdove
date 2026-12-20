@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { FolderOpen, Focus, Keyboard, Save, Volume2 } from 'lucide-react';
 import './screenshots.css';
@@ -12,7 +13,14 @@ export type CapturePreferences = {
   sound: boolean;
   copyFeedback: boolean;
   historyEnabled?: boolean;
+  bindings?: string[];
+  conflicts?: string[];
+  afterCapture?: string;
+  retainDays?: number;
+  thumbnail?: boolean;
+  sensitivity?: number;
 };
+export const defaultBindings = ['V', 'A', 'W', 'T', 'P', 'H', 'R'].map((k) => 'Alt+Shift+' + k);
 export const defaultCapturePreferences: CapturePreferences = {
   shortcut: 'Alt+Shift+S',
   format: 'png',
@@ -53,10 +61,23 @@ export function ScreenshotWorkspace({
   update: (settings: CapturePreferences) => void;
   mac: boolean;
 }) {
+  const [editing, record] = useState(-1);
   const [prefix, setPrefix] = useState(settings.prefix);
   const [recording, setRecording] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!('__TAURI_INTERNALS__' in window) || (!recording && editing === -1)) return;
+    const sub = listen('shortcut-conflict', () => setNotice('该组合已绑定，请先解除原快捷键或换一组。'));
+    void invoke('shortcut_recording', { enabled: true }).catch(() => {});
+    return () => {
+      void invoke('shortcut_recording', { enabled: false }).catch(() => {});
+      void sub.then(
+        (off) => off(),
+        () => {},
+      );
+    };
+  }, [recording, editing]);
   useEffect(() => setPrefix(settings.prefix), [settings.prefix]);
 
   async function run(action: () => Promise<CapturePreferences | null>) {
@@ -73,7 +94,7 @@ export function ScreenshotWorkspace({
     }
   }
 
-  function change(type: string, value?: string | boolean) {
+  function change(type: string, value?: string | boolean | number | [number, string]) {
     return run(() => invoke('set_screenshot_preference', { preference: { type, value } }));
   }
 
@@ -95,7 +116,9 @@ export function ScreenshotWorkspace({
         </h2>
         <div className="capture-preferences-row">
           <div>
-            <label htmlFor="capture-shortcut">全局快捷键</label>
+            <label htmlFor="capture-shortcut">
+              区域截图{settings.conflicts?.includes('region') ? ' · 已占用' : ''}
+            </label>
             <small>滚动截图时，再按一次结束采集。</small>
           </div>
           <input
@@ -122,6 +145,112 @@ export function ScreenshotWorkspace({
             }}
           />
         </div>
+        {[
+          '置顶剪贴板文本',
+          '智能窗口截图',
+          '滚动长图',
+          '提取文字',
+          '剪贴板图片钉图',
+          '隐藏 / 显示所有贴图',
+          '重复上次选区',
+        ].map((name, i) => {
+          const binding = settings.bindings?.[i] ?? defaultBindings[i];
+          return (
+            <label className="capture-preferences-row" key={name}>
+              <span>
+                {name}
+                {settings.conflicts?.includes(String(i)) && <small role="alert">快捷键已占用</small>}
+              </span>
+              <input
+                className="capture-key"
+                disabled={busy}
+                readOnly
+                value={editing === i ? '请按下快捷键…' : binding ? displayCaptureShortcut(binding, mac) : '未启用'}
+                onFocus={() => record(i)}
+                onBlur={() => record(-1)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Tab') return;
+                  e.preventDefault();
+                  if (e.key === 'Escape') {
+                    e.currentTarget.blur();
+                    return;
+                  }
+                  const value = shortcutFromEvent(e);
+                  if (value || e.key === 'Backspace') {
+                    e.currentTarget.blur();
+                    void change('binding', [i, value]);
+                  } else if (!['Shift', 'Control', 'Meta', 'Alt'].includes(e.key))
+                    setNotice('至少两个修饰键加一个字母、数字或功能键。');
+                }}
+              />
+            </label>
+          );
+        })}
+        {notice && (
+          <p role="alert" className="capture-preferences-error">
+            {notice}
+          </p>
+        )}
+        <small>点击后按组合键录入，退格键可停用附加快捷键。已使用的组合需先解除。</small>
+      </section>
+      <section className="capture-preferences-card">
+        <h2>截图与贴图</h2>
+        <label className="capture-preferences-row">
+          框选后
+          <select
+            disabled={busy}
+            value={settings.afterCapture || 'edit'}
+            onChange={(e) => void change('after_capture', e.target.value)}
+          >
+            <option value="edit">进入标注</option>
+            <option value="pin">立即钉图</option>
+            <option value="copy">复制并退出</option>
+            <option value="save">保存并退出</option>
+          </select>
+        </label>
+        <label className="capture-preferences-row">
+          <span>
+            滚轮缩放灵敏度<small>双击切换原始尺寸，按住 {mac ? 'Option' : 'Alt'} 滚动调整透明度。</small>
+          </span>
+          <select
+            disabled={busy}
+            value={settings.sensitivity ?? 100}
+            onChange={(e) => void change('sensitivity', Number(e.target.value))}
+          >
+            <option value={55}>精细</option>
+            <option value={100}>标准</option>
+            <option value={165}>快速</option>
+          </select>
+        </label>
+        {mac && (
+          <label className="capture-preferences-row">
+            复制或保存后短暂显示可拖动的缩略图
+            <input
+              type="checkbox"
+              checked={settings.thumbnail !== false}
+              disabled={busy}
+              onChange={(e) => void change('thumbnail', e.target.checked)}
+            />
+          </label>
+        )}
+        <label className="capture-preferences-row">
+          <span>
+            历史保留时间
+            <small>默认仅存内存。选择天数后，历史以未加密图片保存在本机。切回本次运行将移除磁盘历史。</small>
+          </span>
+          <select
+            disabled={busy || settings.historyEnabled === false}
+            value={settings.retainDays || 0}
+            onChange={(e) => void change('retain_days', Number(e.target.value))}
+          >
+            <option value={0}>本次运行</option>
+            {[1, 7, 30].map((n) => (
+              <option key={n} value={n}>
+                {n} 天
+              </option>
+            ))}
+          </select>
+        </label>
       </section>
       <section className="capture-preferences-card" aria-labelledby="capture-output">
         <h2 id="capture-output">
@@ -196,7 +325,7 @@ export function ScreenshotWorkspace({
         </h2>
         <label className="capture-preferences-row">
           <span>
-            保留本次运行的截图历史<small>关闭后立即清空历史，磁盘文件不受影响。</small>
+            保留截图历史<small>关闭会清空内存和本机历史，单独保存的图片不受影响。</small>
           </span>
           <input
             type="checkbox"
