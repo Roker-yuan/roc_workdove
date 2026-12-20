@@ -82,14 +82,14 @@ export function CaptureGallery({
   const [manager, manage] = useState(false);
   const [starred, filter] = useState(false);
   const [batch, mark] = useState<string[] | null>(null);
-  const [undo, offer] = useState<string>();
+  const [undo, offer] = useState<[string, number, number]>();
   const [retry, reload] = useState(0);
   const [previewFailed, unavailable] = useState(false);
   const visible = starred ? list.filter((item) => item.favorite) : list;
   const shot = visible.find((item) => item.id === id) || visible[0];
   useEffect(() => {
     if (!undo) return;
-    const timer = window.setTimeout(() => offer(undefined), 8000);
+    const timer = window.setTimeout(() => offer(undefined), undo[2]);
     return () => clearTimeout(timer);
   }, [undo]);
   async function editHistory(action: string, ids: string[]) {
@@ -97,12 +97,12 @@ export function CaptureGallery({
     lock(true);
     fail('');
     try {
-      const token = await invoke<string | null>('edit_history', { action, ids });
+      const token = await invoke<[string, number, number] | null>('edit_history', { action, ids });
       if (action === 'delete') {
         ids.forEach((key) => cache.current.delete(key));
         offer(token ?? undefined);
       }
-      if (action === 'undo') offer(undefined);
+      if (action === 'undo') offer(token ?? undefined);
       const next = await invoke<Shot[]>('shot_history');
       set(next);
       if (shot && next.some((row) => row.id === shot.id)) select(shot.id);
@@ -167,18 +167,36 @@ export function CaptureGallery({
     let live = true;
     load('');
     unavailable(false);
-    if (shot)
-      void invoke<string>('shot_history_action', { action: 'preview', id: shot.id })
+    if (!shot) return;
+    const timer = window.setTimeout(() => {
+      void invoke<string>('shot_history_action', { action: 'gallery', id: shot.id })
         .then((v) => {
           if (live) load(v);
         })
         .catch(() => {
           if (live) unavailable(true);
         });
+    }, 75);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [shot?.id, retry]);
+  const expanded = !!preview;
+  useEffect(() => {
+    if (!expanded || !source || (source.width <= 1440 && source.height <= 2200)) return;
+    let live = true;
+    void invoke<string>('shot_history_action', { action: 'preview', id: source.id })
+      .then((url) => {
+        if (live) view(url);
+      })
+      .catch(() => {
+        if (live) report('原图加载失败，当前显示缩略预览。');
+      });
     return () => {
       live = false;
     };
-  }, [shot?.id, retry]);
+  }, [expanded, source]);
   async function run(action: string) {
     if (busy) return;
     lock(true);
@@ -289,7 +307,7 @@ export function CaptureGallery({
           </button>
         ) : previewFailed ? (
           <button className="icon" onClick={() => reload((n) => n + 1)}>
-            原图加载失败 · 点击重试
+            预览加载失败 · 点击重试
           </button>
         ) : (
           <span>{error || (busy ? '正在处理…' : modes[focus][3])}</span>
@@ -466,8 +484,8 @@ export function CaptureGallery({
       {manager && <FloatManager close={() => manage(false)} />}
       {undo && (
         <div className="history-undo v-row" role="status">
-          已删除截图
-          <button disabled={busy} className="icon" onClick={() => editHistory('undo', [undo])}>
+          {undo[1] > 1 ? '已连续删除，可逐步撤销' : '已删除截图'}
+          <button disabled={busy} className="icon" onClick={() => editHistory('undo', [undo[0]])}>
             撤销
           </button>
         </div>

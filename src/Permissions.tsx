@@ -162,7 +162,7 @@ export function PermissionDialog({
   return (
     <dialog className="perm-modal" ref={ref} aria-labelledby="perm-heading" onCancel={close}>
       <div className="perm-symbol">
-        <Settings size={38} />
+        <Settings size={24} />
       </div>
       <h2 id="perm-heading">{mode ? '允许 ROC Dove 截取屏幕' : 'ROC Dove 与 macOS'}</h2>
       <p>{hint}</p>

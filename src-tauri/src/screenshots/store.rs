@@ -144,7 +144,7 @@ pub fn maintain(app: &AppHandle, startup: bool, force: bool) {
         list.clear()
     }
     if startup || force || before != list.len() {
-        *state.undo.lock().unwrap()=None;
+        state.undo.lock().unwrap().clear();
         if save(app, &list).is_err() {
             let _ = app.emit_to(
                 "main",

@@ -8,6 +8,39 @@ pub(super) struct Deletion {
     removed: Vec<(usize, Shot)>,
 }
 
+const UNDO_TTL: Duration = Duration::from_secs(8);
+
+fn remember(stack: &mut Vec<Deletion>, removed: Vec<(usize, Shot)>) -> Uuid {
+    let token = Uuid::new_v4();
+    stack.push(Deletion {
+        token,
+        until: Instant::now() + UNDO_TTL,
+        removed,
+    });
+    while stack.len() > 5
+        || stack
+            .iter()
+            .flat_map(|item| &item.removed)
+            .map(|(_, s)| s.pixels.len())
+            .sum::<usize>()
+            > 64 * 1024 * 1024
+    {
+        stack.remove(0);
+    }
+    token
+}
+
+fn pending(stack: &[Deletion]) -> Option<(Uuid, usize, u64)> {
+    let last = stack.last()?;
+    Some((
+        last.token,
+        stack.len(),
+        last.until
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64,
+    ))
+}
+
 fn restore(list: &mut Vec<Shot>, removed: &[(usize, Shot)]) -> Result<()> {
     let bytes = list
         .iter()
@@ -20,6 +53,7 @@ fn restore(list: &mut Vec<Shot>, removed: &[(usize, Shot)]) -> Result<()> {
     for (index, shot) in removed {
         list.insert((*index).min(list.len()), shot.clone());
     }
+    list.sort_by_key(|s| (!s.favorite, std::cmp::Reverse(s.created)));
     Ok(())
 }
 
@@ -29,23 +63,24 @@ pub async fn edit_history(
     app: AppHandle,
     action: String,
     ids: Vec<Uuid>,
-) -> Result<Option<Uuid>> {
+) -> Result<Option<(Uuid, usize, u64)>> {
     from(&window, "main")?;
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Screenshots>();
         let mut list = state.history.lock().unwrap();
         let mut proposed = list.clone();
         let mut undo = state.undo.lock().unwrap();
+        undo.retain(|item| item.until > Instant::now());
         if action == "undo" {
             let item = undo
-                .as_ref()
+                .last()
                 .filter(|u| u.until > Instant::now() && ids.as_slice() == [u.token])
                 .ok_or("撤销时间已过。")?;
             restore(&mut proposed, &item.removed)?;
             store::save(&app, &proposed)?;
             *list = proposed;
-            *undo = None;
-            return Ok(None);
+            undo.pop();
+            return Ok(pending(&undo));
         }
         let removed: Vec<_> = list
             .iter()
@@ -73,23 +108,18 @@ pub async fn edit_history(
         if action != "delete" {
             return Ok(None);
         }
-        let token = Uuid::new_v4();
-        let ttl = Duration::from_secs(8);
-        *undo = Some(Deletion {
-            token,
-            until: Instant::now() + ttl,
-            removed,
-        });
+        remember(&mut undo, removed);
         let handle = app.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(ttl);
-            let state = handle.state::<Screenshots>();
-            let mut pending = state.undo.lock().unwrap();
-            if pending.as_ref().is_some_and(|u| u.token == token) {
-                *pending = None;
-            }
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(UNDO_TTL).await;
+            handle
+                .state::<Screenshots>()
+                .undo
+                .lock()
+                .unwrap()
+                .retain(|u| u.until > Instant::now());
         });
-        Ok(Some(token))
+        Ok(pending(&undo))
     })
     .await
     .map_err(|_| "无法更新截图历史。".to_string())?
@@ -109,6 +139,24 @@ mod tests {
             pixels: Arc::new(RgbaImage::new(1, 1)),
         }
     }
+    #[test]
+    fn undo_is_bounded_and_returns_previous_token_after_pop() {
+        let mut stack = vec![];
+        let tokens: Vec<_> = (0..7)
+            .map(|_| remember(&mut stack, vec![(0, shot())]))
+            .collect();
+        assert_eq!(stack.len(), 5);
+        assert_eq!(stack[0].token, tokens[2]);
+        for i in (2..7).rev() {
+            let (token, count, ttl) = pending(&stack).unwrap();
+            assert_eq!(token, tokens[i]);
+            assert_eq!(count, i - 1);
+            assert!(ttl <= 8000);
+            stack.pop();
+        }
+        assert!(pending(&stack).is_none());
+    }
+
     #[test]
     fn restores_multiple_positions_without_evicting_new_shots() {
         let removed = vec![(0, shot()), (2, shot())];

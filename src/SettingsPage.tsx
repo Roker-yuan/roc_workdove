@@ -20,7 +20,6 @@ import {
 import logo from '../src-tauri/icons/icon.png';
 import './settings.css';
 
-import { displayCaptureShortcut } from './ScreenshotWorkspace';
 import { sections, mac, type UI, type Tab } from './Workspace';
 import { SlidersHorizontal, Keyboard, Scan, HeartPulse, NotebookPen } from 'lucide-react';
 const themes = [
@@ -139,7 +138,7 @@ export function SettingsPage<T extends SettingsStatus>({
   ui: UI;
   changeUI: (part: Partial<UI>) => void;
   skin: Appearance;
-  capture: ReactNode;
+  capture: (shortcutsOnly:boolean) => ReactNode;
   status: T;
   update: (status: T) => void;
   notify: (message: string) => void;
@@ -152,6 +151,7 @@ export function SettingsPage<T extends SettingsStatus>({
 }) {
   const [search, query] = useState('');
   const [section, setSection] = useState(start);
+  useEffect(() => setSection(start), [start]);
   const [busy, setBusy] = useState(false);
   const [restore, setRestore] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -178,12 +178,12 @@ export function SettingsPage<T extends SettingsStatus>({
   const keywords: Record<string, string> = {
     general: '主题背景颜色系统水波星光极光流云动效壁纸深浅',
     common: '布局启动隐私工作台快捷入口',
-    capture: '标注历史快捷键保存图片钉图滚轮',
+    capture: '标注历史保存图片钉图滚轮',
     network: '诊断保留VPN',
     notes: '字号',
     permissions: '隐私屏幕录制辅助功能自动化通知授权Tunnelblick',
     security: '锁定复制密码',
-    shortcuts: '快捷方式热键快速启动全局面板',
+    shortcuts: '快捷方式热键快速启动全局面板区域截图智能窗口截图滚动长图提取文字剪贴板图片钉图重复上次选区',
     browser: 'Chrome扩展自动填充',
     data: '备份恢复',
     pin: '剪贴板置顶',
@@ -525,30 +525,25 @@ export function SettingsPage<T extends SettingsStatus>({
             </Card>
           )}
           {section === 'shortcuts' && (
-            <Card icon={<Keyboard />} title="快捷键">
-              <div className="settings-row">
-                <span>全局快速启动<small>{settings.capture?.conflicts?.includes('7') ? '快捷键已被占用，请更换组合。' : '在其他应用中唤起，按 Esc 收起。'}</small></span>
-                <kbd>{displayCaptureShortcut(settings.capture?.bindings?.[7] ?? (mac ? 'Alt+Space':'Ctrl+Shift+Space'),mac) || '已停用'}</kbd>
-              </div>
+            <>
+            {capture(true)}
+            <Card icon={<Keyboard />} title="应用内快捷键">
               {[
                 ['快速命令', 'K'],
                 ['新建随手记', 'N'],
                 ['按侧栏顺序切换页面', '1 – ' + sections.length],
                 ['搜索当前列表', 'F'],
                 ['提交新便签', '↵'],
-                ['置顶剪贴板', 'Shift V'],
               ].map(([name, key]) => (
                 <div className="settings-row" key={name}>
                   {name}
-                  <kbd>{key === 'Shift V' ? shortcut : (mac ? '⌘ ' : 'Ctrl ') + key}</kbd>
+                  <kbd>{(mac ? '⌘ ' : 'Ctrl ') + key}</kbd>
                 </div>
               ))}
-              <button className="secondary" onClick={() => setSection('capture')}>
-                管理全局快捷键
-              </button>
             </Card>
+            </>
           )}
-          {section === 'capture' && capture}
+          {section === 'capture' && capture(false)}
           {mac && section === 'permissions' && <PermissionPage section={setSection} open={openPermission} />}
           {section === 'pin' && (
             <>
@@ -571,7 +566,7 @@ export function SettingsPage<T extends SettingsStatus>({
                     <strong>置顶快捷键</strong>
                     <small>复制资料后按快捷键，即可置顶剪贴板文本。</small>
                   </span>
-                  <span>{status.hotkeyAvailable ? <kbd>{shortcut}</kbd> : '快捷键已被占用'}</span>
+                  <span>{settings.capture?.conflicts?.includes('0') ? '快捷键已被占用' : <kbd>{shortcut}</kbd>}</span>
                 </div>
               </Card>
             </>

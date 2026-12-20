@@ -46,6 +46,8 @@ export function ScreenshotFloat() {
     // Keep one image point for the gesture and rebase it by the applied window delta.
     let burst: { screen: number[]; time: number; fraction?: number[] } | undefined;
     let settleAt = 0;
+    let inFlightScale = 1;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let drag: number[] | undefined;
     function tell(text: string) {
       setNotice(text);
@@ -103,7 +105,7 @@ export function ScreenshotFloat() {
       try {
         if (action.startsWith('tile:')) {
           const next = Number(action.slice(5));
-          if (!Number.isFinite(next) || busy || rotating) return;
+          if (locked || !Number.isFinite(next) || busy || rotating) return;
           clearTimeout(dragTimer);
           const frame = await invoke<[number[],number[]]>('zoom_floating_screenshot',{
             zoom:next, locked:true, cursor:[0,0], fraction:[0,0], wheel:false
@@ -141,6 +143,7 @@ export function ScreenshotFloat() {
             tell(top ? '已置顶' : '取消置顶');
             break;
           case 'lock':
+            await tool('position-lock', locked ? 0 : 1);
             locked = !locked;
             tell(locked ? '已锁定位置' : '已解锁');
             break;
@@ -187,24 +190,32 @@ export function ScreenshotFloat() {
     }
     controls.current = command;
     const events = listen<string>('float-command', (e) => void command(e.payload));
-    const moved = getCurrentWindow().onMoved(() => {
+    let moveGeneration = 0;
+    function scheduleSnap(generation: number) {
       clearTimeout(dragTimer);
-      if (!busy && !locked && Date.now() - resizing > 130)
-        dragTimer = window.setTimeout(() => {
-          if (!busy && !locked) void tool('snap').catch(() => {});
-        }, 160);
+      dragTimer = window.setTimeout(async () => {
+        if (!active || busy || locked || raf || generation !== moveGeneration) return;
+        const result = await tool('snap').catch(() => null);
+        if (result === 'dragging' && active && !busy && generation === moveGeneration) scheduleSnap(generation);
+      }, 140);
+    }
+    const moved = getCurrentWindow().onMoved(() => {
+      ++moveGeneration;
+      if (!busy && !locked && Date.now() - resizing > 130) scheduleSnap(moveGeneration);
     });
     // Coalesce trackpad deltas and keep at most one native resize in flight.
     function zoom(next: number, at: number[], screen?: number[]) {
       if (!view) return;
       const now = performance.now();
+      ++moveGeneration;
+      clearTimeout(dragTimer);
       const previous = target;
       target = clamp(next, 0.1, Math.max(8, original));
       // Spread coarse mouse notches over a few frames. High-resolution trackpad
       // input already supplies small steps and should not gain extra latency.
       if (screen && target !== previous) {
         settleAt = Math.abs(Math.log(target / previous)) > 0.09 &&
-          !matchMedia('(prefers-reduced-motion: reduce)').matches ? now + 72 : 0;
+          !reducedMotion.matches ? now + 72 : 0;
       }
       if (screen && burst && now - burst.time < 240 &&
           Math.hypot(screen[0] - burst.screen[0], screen[1] - burst.screen[1]) < 4) {
@@ -226,6 +237,7 @@ export function ScreenshotFloat() {
       const zoom = gesture && remaining > 16 && scale > 0
         ? scale * Math.pow(target / scale, Math.max(0.38, 16 / remaining))
         : target;
+      inFlightScale = zoom;
       const fraction = gesture?.fraction ?? (
         scale === 0
           ? [0.5, 0.5]
@@ -284,7 +296,9 @@ export function ScreenshotFloat() {
       if (e.altKey) return opacity(alpha - clamp(delta * 0.001, -0.1, 0.1));
       show(false);
       const step = -clamp(delta * sensitivity * (e.ctrlKey ? 0.009 : 0.0025), -0.32, 0.32);
-      const base = !busy && scale > 0 && (target - scale) * step < 0 ? scale : target;
+      // Reversing the wheel cancels pending steps even during a native resize.
+      const applied = busy ? inFlightScale : scale;
+      const base = applied > 0 && (target - applied) * step < 0 ? applied : target;
       zoom(base * Math.exp(step), [e.clientX, e.clientY], [e.screenX, e.screenY]);
     }
     function key(e: KeyboardEvent) {
@@ -321,10 +335,14 @@ export function ScreenshotFloat() {
         root.setPointerCapture(e.pointerId);
         drag = [e.clientX - view[0][2], e.clientY - view[1][2]];
         show(false);
-      } else if (!locked)
+      } else if (!locked) {
+        burst = undefined;
+        target = busy ? inFlightScale : scale;
+        resizing = 0;
         void getCurrentWindow()
           .startDragging()
           .catch(() => tell('无法移动贴图'));
+      }
     }
     function move(e: PointerEvent) {
       if (!drag || !view) {

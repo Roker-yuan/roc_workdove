@@ -70,10 +70,6 @@
 .desktop5 .settings-heading h1 {
   font-size: 22px;
 }
-.desktop5 button:focus-visible {
-  outline: 2px solid var(--blue);
-  outline-offset: -2px;
-}
 .desktop5
   :is(
     .create-option,
@@ -552,3 +548,89 @@
 .launcher .v-palette label { padding: 18px 20px; }
 .launcher .v-palette footer { padding-block: 10px; background: var(--panel-tint); }
 .setting-found { outline: 2px solid var(--blue); outline-offset: -2px; border-radius: 9px; background: var(--selected); }
+
+/* Keep editor and launcher overlays independent from workspace dialogs. */
+.workspace.desktop5:not(.launcher) dialog:not(.v-image, .v-palette) {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 16px 56px #08193430;
+  max-height: calc(100vh - 48px);
+  max-width: calc(100vw - 48px);
+}
+.workspace.desktop5:not(.launcher) dialog::backdrop {
+  background: #0a18394d;
+  backdrop-filter: blur(3px);
+}
+.workspace.desktop5 dialog.perm-modal { padding: 24px; }
+.workspace.desktop5 dialog footer :is(.primary, .secondary, .danger) { min-height: 34px; }
+.workspace.desktop5 dialog footer.actions { gap: 9px; flex-wrap: wrap; }
+.desktop5 .update-dialog-notes :is(h4,p) { margin: 0 0 7px; }
+.desktop5 .update-dialog-notes h4 { margin-top: 12px; }
+.desktop5 .update-dialog-notes h4:first-child { margin-top: 0; }
+.desktop5 .settings-update-progress { font-variant-numeric: tabular-nums; }
+.desktop5 .key-alert {
+  position: fixed;
+  bottom: 24px;
+  right: 20px;
+  z-index: 9;
+  gap: 9px;
+}
+.desktop5 .key-warning {
+  background: var(--warning-surface);
+  color: var(--warning-ink);
+  padding: 10px 12px;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.desktop5 .key-warning span { flex: 1; }
+.desktop5 .key-alert .icon:first-of-type { color: var(--blue); }
+.desktop5 :is(.main > .notice, .vault-notice, .history-undo, .key-alert) {
+  max-width: min(480px, 78vw);
+  background: var(--white);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 9px 14px;
+  box-shadow: 0 4px 20px #0a19351f;
+  overflow-wrap: anywhere;
+}
+
+.desktop5 .settings-content .capture-preferences { padding: 6px 16px; gap: 22px; }
+.desktop5 .settings-content .capture-preferences-card {
+  padding: 8px 0;
+  background: transparent;
+  border: 0;
+}
+.desktop5 .capture-preferences-card .capture-preferences-row {
+  min-height: 46px;
+  border-color: color-mix(in srgb, var(--line) 65%, transparent);
+}
+.desktop5 .capture-preferences-row input.capture-key {
+  background: var(--quiet-surface);
+  border-color: transparent;
+  border-radius: 8px;
+  font-size: 12px;
+  padding: 7px 10px;
+  font-weight: 550;
+}
+.desktop5 .capture-key[data-disabled-key] { color: var(--muted); }
+.desktop5 .capture-preferences-row input.capture-key:is(:hover, :focus) {
+  color: var(--blue);
+  background: var(--selected);
+  outline: 1px solid var(--selected-line);
+  outline-offset: 0;
+}
+.desktop5 .capture-preferences-row small[role='alert'] { color: var(--error-ink); }
+.desktop5 dialog footer button.secondary:not(:hover) {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .desktop5 :is(.capture-key, button.icon, button.secondary, button.primary, .settings-tabs button) {
+    transition: background-color .14s, color .14s, border-color .14s;
+  }
+  .desktop5 dialog[open]:not(.v-image, .v-palette) { animation: dialog-in .14s ease-out; }
+  @keyframes dialog-in { from { opacity: 0; transform: translateY(4px); } }
+}

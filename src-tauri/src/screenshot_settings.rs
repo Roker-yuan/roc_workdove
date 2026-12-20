@@ -113,6 +113,7 @@ pub async fn set_screenshot_preference(
         CapturePreference::Binding(_) => return Err("未知快捷键".into()),
         _ => None,
     };
+    let editing_key = index.is_some() || matches!(&preference, CapturePreference::Shortcut(_));
     match preference {
         CapturePreference::Shortcut(value) => {
             shortcut(&value)?;
@@ -181,7 +182,8 @@ pub async fn set_screenshot_preference(
     };
     let slot = index.map(|i| i.to_string()).unwrap_or("region".into());
     let had_key = !current.conflicts.contains(&slot);
-    if previous != replacement {
+    let rebind = previous != replacement || (editing_key && !had_key);
+    if rebind {
         if let Some(key) = replacement {
             if updated
                 .bindings
@@ -204,7 +206,7 @@ pub async fn set_screenshot_preference(
         settings.capture = updated.clone();
         desktop.settings(&mut inner, settings)
     };
-    if previous != replacement {
+    if rebind {
         let drop_key = if saved.is_err() {
             replacement
         } else if had_key {

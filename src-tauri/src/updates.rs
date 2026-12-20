@@ -1,5 +1,7 @@
 use crate::{from, lock, vault::Result};
 use serde::Serialize;
+use std::future::{poll_fn, Future};
+use std::task::Poll;
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -9,11 +11,13 @@ use std::{
 };
 use tauri::{ipc::Channel, AppHandle, State, WebviewWindow};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tokio::sync::oneshot;
 
 #[derive(Default)]
 pub struct Updates {
     running: AtomicBool,
     candidate: Mutex<Option<Update>>,
+    cancel: Mutex<Option<(String, oneshot::Sender<()>)>>,
 }
 
 struct Operation<'a>(&'a AtomicBool);
@@ -123,12 +127,65 @@ pub async fn check_app_update(
     Ok(check)
 }
 
+const CANCELLED: &str = "下载已取消";
+
+impl Updates {
+    fn cancel_download(&self, request: &str) {
+        let mut active = self.cancel.lock().unwrap();
+        if active.as_ref().is_some_and(|(id, _)| id == request) {
+            if let Some((_, signal)) = active.take() {
+                let _ = signal.send(());
+            }
+        }
+    }
+
+    async fn download<T>(
+        &self,
+        request: String,
+        job: impl Future<Output = T>,
+        limit: Duration,
+    ) -> Result<T> {
+        let (tx, mut rx) = oneshot::channel();
+        *self.cancel.lock().unwrap() = Some((request, tx));
+        let mut job = std::pin::pin!(job);
+        // Dropping the pending HTTP future also stops a connection waiting for its first byte.
+        let result = tokio::time::timeout(
+            limit,
+            poll_fn(|cx| {
+                if std::pin::Pin::new(&mut rx).poll(cx).is_ready() {
+                    return Poll::Ready(None);
+                }
+                job.as_mut().poll(cx).map(Some)
+            }),
+        )
+        .await;
+        if self.cancel.lock().unwrap().take().is_none() {
+            return Err(CANCELLED.into());
+        }
+        result
+            .map_err(|_| "下载超过 3 分钟，请检查连接后重试。".to_string())?
+            .ok_or_else(|| CANCELLED.into())
+    }
+}
+
+#[tauri::command]
+pub fn cancel_app_update(
+    window: WebviewWindow,
+    updates: State<'_, Updates>,
+    request: String,
+) -> Result<()> {
+    from(&window, "main")?;
+    updates.cancel_download(&request);
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn install_app_update(
     window: WebviewWindow,
     app: AppHandle,
     updates: State<'_, Updates>,
     version: String,
+    request: String,
     progress: Channel<Progress>,
 ) -> Result<()> {
     from(&window, "main")?;
@@ -142,21 +199,29 @@ pub async fn install_app_update(
         .ok_or("更新信息已失效，请重新检查。")?;
 
     let mut received = 0u64;
-    let _ = progress.send(Progress::Downloading {
-        received,
-        total: None,
-    });
-    let bytes = candidate
+    let bytes = updates
         .download(
-            |chunk, total| {
-                received = received.saturating_add(chunk as u64);
-                let _ = progress.send(Progress::Downloading { received, total });
+            request,
+            async {
+                let _ = progress.send(Progress::Downloading {
+                    received,
+                    total: None,
+                });
+                candidate
+                    .download(
+                        |chunk, total| {
+                            received = received.saturating_add(chunk as u64);
+                            let _ = progress.send(Progress::Downloading { received, total });
+                        },
+                        || {
+                            let _ = progress.send(Progress::Verifying);
+                        },
+                    )
+                    .await
             },
-            || {
-                let _ = progress.send(Progress::Verifying);
-            },
+            Duration::from_secs(180),
         )
-        .await
+        .await?
         .map_err(|error| error_message(error, "下载更新失败，请重试。"))?;
 
     let _ = progress.send(Progress::Installing);
@@ -171,6 +236,42 @@ pub async fn install_app_update(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_and_timeout_do_not_install_or_poison_retries() {
+        tauri::async_runtime::block_on(async {
+            let state = Updates::default();
+            let job = async {
+                state.cancel_download("stale");
+                assert!(state.cancel.lock().unwrap().is_some());
+                state.cancel_download("active");
+                std::future::pending::<()>().await
+            };
+            assert_eq!(
+                state
+                    .download("active".into(), job, Duration::from_secs(1))
+                    .await
+                    .unwrap_err(),
+                CANCELLED
+            );
+            assert!(state
+                .download(
+                    "timeout".into(),
+                    std::future::pending::<()>(),
+                    Duration::from_millis(1)
+                )
+                .await
+                .unwrap_err()
+                .contains("超过"));
+            assert_eq!(
+                state
+                    .download("retry".into(), async { 42 }, Duration::from_secs(1))
+                    .await
+                    .unwrap(),
+                42
+            );
+        });
+    }
 
     #[test]
     fn rejects_concurrent_operations_and_releases_the_slot_on_drop() {

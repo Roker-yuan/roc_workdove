@@ -1,0 +1,10 @@
+button:focus-visible {
+  outline: 1px solid var(--muted, #cbd5e1);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: none) {
+  :root:not([data-keyboard-nav]) dialog button:focus-visible {
+    outline: none;
+  }
+}

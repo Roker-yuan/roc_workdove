@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { Eye, EyeOff, LayoutGrid, X } from 'lucide-react';
 import { Modal } from './Workspace';
 
-type Item = { label: string; width: number; height: number; url: string; visible: boolean };
+type Item = { label: string; width: number; height: number; url: string; visible: boolean; locked: boolean };
 export function FloatManager({ close }: { close: () => void }) {
   const [items, set] = useState<Item[]>([]);
   const [error, fail] = useState('');
@@ -23,14 +23,17 @@ export function FloatManager({ close }: { close: () => void }) {
   useEffect(() => {
     void run('list');
   }, []);
+  const eligible = items.filter((item) => item.visible && !item.locked).length;
   return (
     <Modal title="管理贴图" close={close} extra="float-manager">
       <div className="v-row">
-        <small>{items.length} / 8 张 · 平铺会显示所有贴图并恢复鼠标交互</small>
+        <small>
+          {items.length} / 8 张 · 仅平铺可见且未锁定的贴图（{eligible} 张）
+        </small>
         <button className="secondary v-end" disabled={busy} onClick={() => run('list')}>
           刷新
         </button>
-        <button className="primary" disabled={!items.length || busy} onClick={() => run('tile')}>
+        <button className="primary" disabled={!eligible || busy} onClick={() => run('tile')}>
           <LayoutGrid size={15} />
           平铺
         </button>
@@ -46,6 +49,7 @@ export function FloatManager({ close }: { close: () => void }) {
             贴图 {i + 1}
             <small>
               {item.width} × {item.height} · {item.visible ? '已显示' : '已隐藏'}
+              {item.locked ? ' · 已锁定' : ''}
             </small>
           </span>
           <button className="icon v-end" disabled={busy} onClick={() => run('show', item.label)}>

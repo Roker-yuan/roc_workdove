@@ -45,7 +45,8 @@ pub struct Screenshots {
     session: Mutex<Session>,
     busy: AtomicBool,
     history: Mutex<Vec<Shot>>,
-    undo: Mutex<Option<history::Deletion>>,
+    undo: Mutex<Vec<history::Deletion>>,
+    pub(crate) locked_floats: Mutex<std::collections::HashSet<String>>,
     floats: Mutex<HashMap<String, Arc<RgbaImage>>>,
 }
 
@@ -394,6 +395,24 @@ mod tests {
     use image::Rgba;
 
     #[test]
+    fn gallery_bounds_large_previews_without_changing_source_dimensions() {
+        for (width, height, expected) in [
+            (2880, 100, (1440, 50)),
+            (100, 4400, (50, 2200)),
+            (100, 80, (100, 80)),
+        ] {
+            let image = RgbaImage::new(width, height);
+            let small = preview(&image, 1).unwrap();
+            let png = STANDARD
+                .decode(small.url.strip_prefix("data:image/png;base64,").unwrap())
+                .unwrap();
+            let decoded = image::load_from_memory(&png).unwrap().into_rgba8();
+            assert_eq!(decoded.dimensions(), expected);
+            assert_eq!((small.width, small.height), (width, height));
+        }
+    }
+
+    #[test]
     fn desktop_preview_preserves_pixel_detail_on_wide_displays() {
         let screen = RgbaImage::from_fn(2560, 32, |x, y| {
             let shade = if (x + y) % 2 == 0 { 0 } else { 255 };
@@ -508,7 +527,7 @@ impl Screenshots {
     #[cfg(test)]
     pub(crate) fn forget_history(&self) {
         self.history.lock().unwrap().clear();
-        *self.undo.lock().unwrap() = None;
+        self.undo.lock().unwrap().clear();
     }
     pub(crate) fn open_history(&self, id: uuid::Uuid) -> Result<Preview> {
         let image = self
@@ -553,6 +572,7 @@ impl Screenshots {
     }
     pub fn remove_float(&self, label: &str) {
         self.floats.lock().unwrap().remove(label);
+        self.locked_floats.lock().unwrap().remove(label);
     }
 
     fn current(&self) -> Result<Arc<RgbaImage>> {
@@ -929,7 +949,7 @@ pub async fn shot_history_action(
         if action == "clear" {
             store::save(&app, &[])?;
             list.clear();
-            *state.undo.lock().unwrap() = None;
+            state.undo.lock().unwrap().clear();
             return Ok(None);
         }
         let i = list
@@ -959,6 +979,7 @@ pub async fn shot_history_action(
             Ok(None)
         }
         "ocr" => crate::screenshot_ocr::recognize(&encode(&image)?).map(Some),
+        "gallery" => preview(&image, 1).map(|p| Some(p.url)),
         "preview" => png_data_url(&image).map(Some),
         _ => Err("不支持的操作。".into()),
     })

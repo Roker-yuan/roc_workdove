@@ -731,6 +731,7 @@ fn main() {
             quick_notes::change_quick_note,
             updates::check_app_update,
             updates::install_app_update,
+            updates::cancel_app_update,
             pins::pin_board,
             create_pin,
             vault_seconds_left,

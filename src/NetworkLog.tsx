@@ -38,7 +38,7 @@ export function entry(title: string, target = '未指定', sample = ''): EventLo
     outcome: '未确认',
     steps: [],
     sample,
-    version: '0.7.0',
+    version: '0.7.1',
     system: 'macOS',
   };
 }

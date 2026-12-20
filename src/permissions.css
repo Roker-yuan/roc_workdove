@@ -25,13 +25,12 @@ dialog.perm-modal {
 .perm-symbol {
   display: grid;
   place-items: center;
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
-  background: linear-gradient(150deg, #a9b2c1, #596171);
-  color: white;
-  margin: 0 auto 18px;
-  box-shadow: 0 4px 12px #0002;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: var(--selected);
+  color: var(--blue);
+  margin: 0 auto 14px;
 }
 .perm-modal h2 {
   font-size: 23px;
@@ -53,12 +52,10 @@ dialog.perm-modal {
   text-align: left;
 }
 .perm-box {
-  padding: 19px;
-  border-radius: 16px;
-  background: var(--card-surface);
-  border: 1px solid var(--line);
-  margin: 24px 0 14px;
-  box-shadow: 0 5px 16px #0001;
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: var(--quiet-surface);
+  margin: 18px 0 12px;
 }
 .perm-box strong {
   flex: 1;
@@ -68,16 +65,14 @@ dialog.perm-modal {
   font-size: 13px;
 }
 .perm-tip {
-  padding: 15px;
-  border: 1px dashed var(--line);
-  border-radius: 14px;
+  padding: 3px 6px;
 }
 .perm-tip[data-guide='true'] {
-  border-color: var(--blue);
+  color: var(--ink);
 }
 .perm-modal footer {
-  margin-top: 25px;
-  justify-content: space-between;
+  margin-top: 21px;
+  justify-content: flex-end;
 }
 .perm-link {
   background: transparent;

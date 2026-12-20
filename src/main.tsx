@@ -6,6 +6,8 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Plus,
+  Keyboard,
+  X,
   NotebookPen,
   Pin,
   Scan,
@@ -26,7 +28,12 @@ import { VaultWorkspace, type VaultData } from './VaultWorkspace';
 import { VaultAccess } from './VaultAccess';
 import './vault.css';
 import { FloatingNotes, PinWorkspace, emptyPinBoard, type PinBoard } from './PinWorkspace';
-import { displayCaptureShortcut, ScreenshotWorkspace, defaultCapturePreferences } from './ScreenshotWorkspace';
+import {
+  bindingNames,
+  displayCaptureShortcut,
+  ScreenshotWorkspace,
+  defaultCapturePreferences,
+} from './ScreenshotWorkspace';
 import { ScreenshotOverlay } from './ScreenshotOverlay';
 import { ChromeConnection, SettingsPage, type SettingsStatus } from './SettingsPage';
 import { AppUpdateDialog, AppUpdates, useAppUpdates } from './AppUpdates';
@@ -237,12 +244,20 @@ function App() {
   const backgroundId = status.backgroundImage?.id;
   const [background, setBackground] = useState<{ id: string; url: string }>();
   const backgroundUrl = background && background.id === backgroundId ? background.url : undefined;
+  const [dismissedKeys, dismissKeys] = useState('');
+  const conflicts = status.settings.capture?.conflicts ?? [];
+  const conflictId = conflicts.join(',');
   const [notice, setNotice] = useState('');
   const [browserBusy, setBrowserBusy] = useState(false);
   const pinShortcut = displayCaptureShortcut(status.settings.capture?.bindings?.[0] ?? 'Alt+Shift+V', mac);
 
-  useNativeEvent<Status>('vault-changed', next => {
-    if(!next.unlocked) { setPinDraft(''); setNewPin(false); setPalette(false); setRequest(''); }
+  useNativeEvent<Status>('vault-changed', (next) => {
+    if (!next.unlocked) {
+      setPinDraft('');
+      setNewPin(false);
+      setPalette(false);
+      setRequest('');
+    }
     setStatus(next);
   });
   useNativeEvent<string>('note-save-error', setNotice);
@@ -252,18 +267,22 @@ function App() {
   );
   useNativeEvent<string>('shot-skipped', setNotice);
   useNativeEvent('screenshot-copied', () => setNotice('截图已复制'));
-  useNativeEvent<string>('ocr-note', text => {
-    if (document.querySelector('dialog[open]')) {setNotice('请关闭当前对话框后重新转入随手记。');return;}
-    setRequest('ocr:' + text); go('notes');
+  useNativeEvent<string>('ocr-note', (text) => {
+    if (document.querySelector('dialog[open]')) {
+      setNotice('请关闭当前对话框后重新转入随手记。');
+      return;
+    }
+    setRequest('ocr:' + text);
+    go('notes');
   });
-  useNativeEvent<string>('launcher-action', command => {
+  useNativeEvent<string>('launcher-action', (command) => {
     if (document.querySelector('dialog[open]')) {
       setNotice('请先完成或关闭当前对话框，再执行快速命令。');
       return;
     }
     action(command);
   });
-  useNativeEvent('open-pin-vault' , () => go('vault'));
+  useNativeEvent('open-pin-vault', () => go('vault'));
   useEffect(() => {
     if (!desktop) return;
     void invoke<Status>('state')
@@ -395,7 +414,7 @@ function App() {
     >
       <div className="workspace-backdrop" aria-hidden="true">
         {backgroundUrl && <img src={backgroundUrl} alt="" />}
-        <AmbientBackground effect={ui.motion} />
+        <AmbientBackground effect={ui.intensity === 0 ? 'off' : ui.motion} />
       </div>
       <aside className="rail">
         <div className="v-rail-head" data-tauri-drag-region>
@@ -427,7 +446,7 @@ function App() {
           <span className="v-avatar">{ui.name.trim().slice(0, 2) || 'RD'}</span>
           <span className="rail-label">
             {displayName}
-            <small>v{status.appVersion || '0.7.0'}</small>
+            <small>v{status.appVersion || '0.7.1'}</small>
           </span>
           <Command className="rail-label v-end" size={14} />
         </button>
@@ -498,6 +517,27 @@ function App() {
           }
         >
           {tab === 'home' && <Home {...data} />}
+          {conflictId && conflictId !== dismissedKeys && tab !== 'settings' && !notice && (
+            <div role="status" className="key-alert v-row">
+              <Keyboard size={17} />
+              <span>
+                {conflicts[0] === 'region' ? '区域截图' : bindingNames[Number(conflicts[0])]}
+                {conflicts.length > 1 ? '等 ' + conflicts.length + ' 个快捷键被占用' : '快捷键被占用'}
+              </span>
+              <button
+                className="icon"
+                onClick={() => {
+                  go('settings');
+                  setPrefTab('shortcuts');
+                }}
+              >
+                去处理
+              </button>
+              <button className="icon" aria-label="关闭快捷键提醒" onClick={() => dismissKeys(conflictId)}>
+                <X size={14} />
+              </button>
+            </div>
+          )}
           {notice && (
             <p className="notice" role="status">
               {notice}
@@ -511,7 +551,7 @@ function App() {
               toggleAutoPin={setAutoPin}
               openVault={() => go('vault')}
               shortcut={
-                status.hotkeyAvailable ? (
+                !conflicts.includes('0') ? (
                   <span className="pin-shortcut">
                     <kbd>{pinShortcut || '已停用'}</kbd>
                   </span>
@@ -523,7 +563,10 @@ function App() {
           )}
           {tab === 'screenshots' && (
             <CaptureGallery
-              writeNote={text=>{setRequest('ocr:'+text);go('notes')}}
+              writeNote={(text) => {
+                setRequest('ocr:' + text);
+                go('notes');
+              }}
               prefs={status.settings.capture ?? defaultCapturePreferences}
               notify={setNotice}
               preferences={() => {
@@ -573,8 +616,9 @@ function App() {
               ui={ui}
               changeUI={changeUI}
               skin={skin}
-              capture={
+              capture={(shortcutsOnly) => (
                 <ScreenshotWorkspace
+                  shortcutsOnly={shortcutsOnly}
                   settings={status.settings.capture ?? defaultCapturePreferences}
                   mac={mac}
                   update={(capture) =>
@@ -585,7 +629,7 @@ function App() {
                     }))
                   }
                 />
-              }
+              )}
               status={status}
               update={setStatus}
               notify={setNotice}
@@ -659,7 +703,7 @@ function App() {
             <textarea
               name="text"
               value={pinDraft}
-              onChange={event=>setPinDraft(event.target.value)}
+              onChange={(event) => setPinDraft(event.target.value)}
               readOnly={pinBusy}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing) {
@@ -674,7 +718,11 @@ function App() {
             />
             <div className="v-row">
               <small>草稿在锁定或退出时清除。</small>
-              {pinDraft && <button className="icon" type="button" disabled={pinBusy} onClick={()=>setPinDraft('')}>清空草稿</button>}
+              {pinDraft && (
+                <button className="icon" type="button" disabled={pinBusy} onClick={() => setPinDraft('')}>
+                  清空草稿
+                </button>
+              )}
               <button className="primary v-end" disabled={pinBusy}>
                 置顶便签 <kbd>{mac ? '⌘' : 'Ctrl'} ↵</kbd>
               </button>
@@ -684,6 +732,8 @@ function App() {
       )}
       {updates.confirming && (
         <AppUpdateDialog
+          key={updates.confirming.version}
+          updates={updates}
           currentVersion={status.appVersion}
           update={updates.confirming}
           dismiss={() => updates.setConfirming(undefined)}

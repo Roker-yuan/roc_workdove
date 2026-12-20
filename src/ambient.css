@@ -62,3 +62,4 @@
 @media (prefers-reduced-motion: no-preference) {
   .ambient-sky { animation: ambient-tide 24s ease-in-out infinite alternate; }
 }
+.ambient[data-paused] :is(.ambient-wave, .ambient-stars g, .ambient-sky) { animation-play-state: paused; }

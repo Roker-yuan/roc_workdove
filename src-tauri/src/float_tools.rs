@@ -3,7 +3,7 @@ use crate::{
     vault::Result,
 };
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     AppHandle, Emitter, Manager, WebviewWindow,
 };
 
@@ -31,6 +31,45 @@ pub fn group(app: &AppHandle, action: &str) {
     }
 }
 
+// Leave a window spanning two screens alone until the pointer is released.
+fn dragging() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        return objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(1) < 0 };
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
+}
+
+fn snap_axis(value: i32, origin: i32, length: u32, extent: u32, tolerance: i32) -> i32 {
+    let far = origin.saturating_add_unsigned(length.saturating_sub(extent));
+    let pos = value.clamp(origin, far);
+    let left = pos.abs_diff(origin);
+    let right = pos.abs_diff(far);
+    if left.min(right) > tolerance as u32 {
+        pos
+    } else if left <= right {
+        origin
+    } else {
+        far
+    }
+}
+
+#[test]
+fn snap_respects_negative_displays_and_nearest_edge() {
+    assert_eq!(snap_axis(-1910, -1920, 1920, 550, 10), -1920);
+    assert_eq!(snap_axis(-600, -1920, 1920, 550, 10), -600);
+    assert_eq!(snap_axis(-555, -1920, 1920, 550, 10), -550);
+    assert_eq!(snap_axis(9, 0, 1000, 990, 10), 10);
+    assert_eq!(snap_axis(45, 0, 1000, 1040, 10), 0);
+}
+
 fn fit(w: &WebviewWindow, snap: bool) -> tauri::Result<()> {
     let Some(m) = w.current_monitor()?.or(w.primary_monitor()?) else {
         return Ok(());
@@ -38,21 +77,12 @@ fn fit(w: &WebviewWindow, snap: bool) -> tauri::Result<()> {
     let a = m.work_area();
     let p = w.outer_position()?;
     let size = w.outer_size()?;
-    let edge = |value: i32, origin: i32, length: u32, extent: u32| {
-        let far = origin + length.saturating_sub(extent) as i32;
-        let tolerance = if snap {
-            (10. * m.scale_factor()) as i32
-        } else {
-            0
-        };
-        if value <= origin + tolerance {
-            origin
-        } else if value >= far - tolerance {
-            far
-        } else {
-            value
-        }
+    let tolerance = if snap {
+        (10. * m.scale_factor()).round() as i32
+    } else {
+        0
     };
+    let edge = |value, origin, length, extent| snap_axis(value, origin, length, extent, tolerance);
     let next = tauri::PhysicalPosition::new(
         edge(p.x, a.position.x, a.size.width, size.width),
         edge(p.y, a.position.y, a.size.height, size.height),
@@ -97,6 +127,8 @@ fn popup(w: &WebviewWindow, locked: bool, top: bool) -> tauri::Result<()> {
         .hidden_menu
         .clone();
     let menu = Menu::new(w)?;
+    let display = Submenu::new(w, "大小与外观", true)?;
+    let mut inside_display = false;
     for (id, text) in [
         ("copy", "复制图片     ⌘/Ctrl C"),
         ("save", "保存图片     ⌘/Ctrl S"),
@@ -132,19 +164,26 @@ fn popup(w: &WebviewWindow, locked: bool, top: bool) -> tauri::Result<()> {
         ("closeAll", "关闭所有贴图…"),
         ("close", "关闭当前贴图     Esc"),
     ] {
+        if id == "actual" {
+            inside_display = true;
+        }
+        if inside_display && id.is_empty() {
+            menu.append(&display)?;
+            inside_display = false;
+        }
         if hidden.iter().any(|key| key == id) {
             continue;
         }
         if id.is_empty() {
             menu.append(&PredefinedMenuItem::separator(w)?)?;
         } else {
-            menu.append(&MenuItem::with_id(
-                w,
-                format!("{}:{id}", w.label()),
-                text,
-                true,
-                None::<&str>,
-            )?)?;
+            let item =
+                MenuItem::with_id(w, format!("{}:{id}", w.label()), text, true, None::<&str>)?;
+            if inside_display {
+                display.append(&item)?;
+            } else {
+                menu.append(&item)?;
+            }
         }
     }
     w.popup_menu(&menu)
@@ -181,8 +220,18 @@ pub async fn float_tool(
             unsafe { roc_pin_corners(v.ns_window(), i32::from(val > 0.)) }
         }),
         "alpha" => opacity(&window, val.clamp(0.2, 1.)),
+        "position-lock" => {
+            let mut locks = state.locked_floats.lock().unwrap();
+            if val > 0. {
+                locks.insert(window.label().to_owned());
+            } else {
+                locks.remove(window.label());
+            }
+            return Ok(None);
+        }
         "top" => window.set_always_on_top(val > 0.),
         "through" => window.set_ignore_cursor_events(true),
+        "snap" if dragging() => return Ok(Some("dragging".into())),
         "snap" => fit(&window, true),
         "menu" => popup(&window, locked.unwrap_or(false), val > 0.),
         "edit" => {
@@ -234,6 +283,12 @@ pub async fn manage_floats(
     crate::from(&window, "main")?;
     let mut windows = floats(&app);
     windows.sort_by_key(|w| w.label().to_owned());
+    let locks = app
+        .state::<Screenshots>()
+        .locked_floats
+        .lock()
+        .unwrap()
+        .clone();
     match action.as_str() {
         "list" => {}
         "show" | "hide" | "close" => {
@@ -256,15 +311,22 @@ pub async fn manage_floats(
             }
         }
         "tile" if !windows.is_empty() => {
+            let targets: Vec<_> = windows
+                .iter()
+                .filter(|w| !locks.contains(w.label()) && w.is_visible().unwrap_or(false))
+                .collect();
+            if targets.is_empty() {
+                return Err("没有可平铺的贴图，请先显示或解锁贴图。".into());
+            }
             let m = window
                 .current_monitor()
                 .map_err(|e| e.to_string())?
                 .ok_or("找不到显示器")?;
             let area = m.work_area();
-            let cols = (windows.len() as f64).sqrt().ceil() as u32;
-            let rows = (windows.len() as u32).div_ceil(cols);
+            let cols = (targets.len() as f64).sqrt().ceil() as u32;
+            let rows = (targets.len() as u32).div_ceil(cols);
             let cell = [area.size.width / cols, area.size.height / rows];
-            for (i, w) in windows.iter().enumerate() {
+            for (i, w) in targets.into_iter().enumerate() {
                 let image = float_for(w, &app.state::<Screenshots>())?;
                 let base = crate::float_zoom::initial(image.width(), image.height());
                 let z = (cell[0] as f64 / base[0]).min(cell[1] as f64 / base[1]) / m.scale_factor();
@@ -277,8 +339,6 @@ pub async fn manage_floats(
                     area.position.y + pos(i as u32 / cols, cell[1], base[1]),
                 ))
                 .map_err(|e| e.to_string())?;
-                let _ = w.set_ignore_cursor_events(false);
-                let _ = w.show();
                 w.emit("float-command", format!("tile:{zoom}"))
                     .map_err(|e| e.to_string())?;
             }
@@ -293,7 +353,7 @@ pub async fn manage_floats(
         }
         if let Ok(image) = float_for(&w, &app.state::<Screenshots>()) {
             items.push(serde_json::json!({"label":w.label(),"width":image.width(),"height":image.height(),
-                "visible":w.is_visible().unwrap_or(false),"url":crate::screenshots::thumbnail(&image)?}));
+                "locked":locks.contains(w.label()),"visible":w.is_visible().unwrap_or(false),"url":crate::screenshots::thumbnail(&image)?}));
         }
     }
     Ok(items)

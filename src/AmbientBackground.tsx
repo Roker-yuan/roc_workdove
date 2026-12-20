@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import type { UI } from './Workspace';
 import './ambient.css';
 
@@ -12,9 +12,23 @@ const sky = Array.from({ length: 108 }, (_, i) => {
 });
 
 export const AmbientBackground = memo(function AmbientBackground({ effect }: { effect: UI['motion'] }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (effect === 'off') return;
+    const sync = () => host.current?.toggleAttribute('data-paused', document.hidden || !document.hasFocus());
+    sync();
+    document.addEventListener('visibilitychange', sync);
+    window.addEventListener('blur', sync);
+    window.addEventListener('focus', sync);
+    return () => {
+      document.removeEventListener('visibilitychange', sync);
+      window.removeEventListener('blur', sync);
+      window.removeEventListener('focus', sync);
+    };
+  }, [effect]);
   if (effect === 'off') return null;
   return (
-    <div className="ambient" aria-hidden="true">
+    <div ref={host} className="ambient" aria-hidden="true">
       {effect === 'aurora' || effect === 'clouds' ? <div className={'ambient-sky '+effect}/> : effect === 'stars' ? (
         <svg className="ambient-stars" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice">
           <g>{sky.slice(0, 54)}</g>
