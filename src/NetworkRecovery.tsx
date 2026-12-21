@@ -1,3 +1,5 @@
+import { assess, snapshot, changes } from './networkInsights';
+import { NetworkSnapshot } from './NetworkSnapshot';
 import { Spark, stats, type NetworkSummary } from './Workspace';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -70,6 +72,7 @@ function reportText(report: Report, stage: string, start: Date) {
     '【' + stage + '】' + start.toISOString() + ' 至 ' + new Date().toISOString(),
     ...checks.map(([key, label]) => label + '：' + report[key]),
     ...report.diagnostics,
+    assess(report, 'auto').summary,
     ...report.notes,
     ...report.diff.map((line) => '基准差异 · ' + line),
   ].join('\n');
@@ -77,10 +80,12 @@ function reportText(report: Report, stage: string, start: Date) {
 
 export function NetworkRecovery({
   active,
+  switchRequest,
   onSummary,
   limit,
 }: {
   active: boolean;
+  switchRequest: number;
   onSummary: (s: NetworkSummary) => void;
   limit: number;
 }) {
@@ -93,6 +98,9 @@ export function NetworkRecovery({
   const [result, setResult] = useState<Report>();
   const [time, setTime] = useState('');
   const [panel, setPanel] = useState<(typeof panels)[number][0]>('overview');
+  useEffect(() => {
+    if (switchRequest) setPanel('switch');
+  }, [switchRequest]);
   const [level, setLevel] = useState<'light' | 'standard' | 'deep'>('standard');
   const [target, setTarget] = useState('Tunnelblick');
   const [options, setOptions] = useState<string[]>([]);
@@ -283,6 +291,7 @@ export function NetworkRecovery({
         : '';
       if (url) localStorage.setItem('roc:service', url);
       else localStorage.removeItem('roc:service');
+      if (url !== service) expire(true);
       setService(url);
       setAddress(url);
       showReach('');
@@ -339,11 +348,13 @@ export function NetworkRecovery({
         options,
         flush: flush && action !== 'check',
       });
-      if (service && action === 'check' && (!changes || stage === '自动复测')) {
+      if (service && action === 'check' && (!changes || switching || stage === '自动复测')) {
         const status = await checkService(service);
         report.diagnostics.push('自定义服务（地址已隐藏） · ' + status);
       }
-      const data = safeData(report);
+      const data = { ...safeData(report), service: snapshot(report).自定义服务 };
+      if (action === 'check' && !row.steps.length && row.source === '未指定' && clients.includes(report.clients))
+        row.source = report.clients;
       row = {
         ...row,
         system: report.os || 'macOS',
@@ -410,6 +421,10 @@ export function NetworkRecovery({
   }
   if (!active) return null;
   const alert = result?.notes ?? [];
+  const insights = result && !stale ? assess(result, expect) : undefined;
+  const first = pendingEvent?.steps[0]?.data as Report | undefined;
+  const last = pendingEvent?.steps.at(-1)?.data as Report | undefined;
+  const deltas = first && last && first !== last ? changes(snapshot(first), snapshot(last)) : [];
   const visibleRows = [...log.records]
     .reverse()
     .map((row, i) => ({ row, i, day: new Date(row.date).toLocaleDateString('zh-CN') }))
@@ -446,7 +461,7 @@ export function NetworkRecovery({
           <details className="custom-probe">
             <summary>自定义服务检测　{service ? reach || '已设置' : '可选 · 例如公司内网'}</summary>
             <p>
-              保存后，手动诊断及复测会向此地址发送 HEAD 请求。地址仅保存在本机，不写入诊断报告。HTTP
+              保存后，手动诊断、切换前检查及复测会向此地址发送 HEAD 请求。地址仅保存在本机，不写入诊断报告。HTTP
               响应不代表业务登录成功。
             </p>
             <div className="v-row">
@@ -463,20 +478,37 @@ export function NetworkRecovery({
             </div>
             {reach && <p>{reach}</p>}
           </details>
-          {result && !stale && (
-            <div className="six-advice">
-              {proxyError
-                ? '代理端口拒绝连接，请先退出对应客户端，再尝试轻度修复。'
-                : result.web.includes('解析失败')
-                  ? '域名解析失败，建议对比 DNS 基准。'
-                  : expect === 'direct' && result.status === 'tunnel'
-                    ? '检测到隧道，请检查原客户端的连接状态。'
-                    : expect === 'vpn'
-                      ? '公网探测无法验证 VPN 登录，请在客户端确认，并访问所需服务。'
-                      : bad
-                        ? '请展开完整明细，对比绕过代理与系统访问结果。'
-                        : '此结果仅反映抽查时的网络路径和站点访问。'}
-            </div>
+          {result && insights && !busy && (
+            <section className="net-insights">
+              <div className="net-signals">
+                {insights.stats.map(([name, value]) => (
+                  <div key={name}>
+                    <small>{name}</small>
+                    <b>{value}</b>
+                  </div>
+                ))}
+              </div>
+              {insights.hints.length ? (
+                insights.hints.map((h) => <p key={h}>{h}</p>)
+              ) : (
+                <p>抽查不能确认 VPN 登录状态，请用目标服务核对实际访问。</p>
+              )}
+              <NetworkSnapshot
+                key={profile + '-' + time}
+                profile={profile}
+                abnormal={bad || state === 'unknown' || insights.hints.length > 0}
+                sample={snapshot(result)}
+                clients={clients}
+                sourceTime={time}
+                initial={
+                  clients.includes(result.clients)
+                    ? result.clients
+                    : result.clients === '均未运行'
+                      ? '未连接 VPN'
+                      : target
+                }
+              />
+            </section>
           )}
           <section className="card v-route" data-bad={bad}>
             <header>
@@ -752,6 +784,18 @@ export function NetworkRecovery({
                           已请求打开 {pendingEvent.target}
                           ，请完成登录、选线并验证目标服务。公网检测无法确认企业服务可用。
                         </p>
+                        {step === 7 && last && (
+                          <div className="switch-review">
+                            <b>切换前后 · {deltas.length} 项变化</b>
+                            {deltas.map(([k, a, b]) => (
+                              <div className="snapshot-diff" key={k}>
+                                <b>{k}</b>
+                                <span>{a}</span>→<span>{b}</span>
+                              </div>
+                            ))}
+                            <p>{assess(last, 'vpn').summary}</p>
+                          </div>
+                        )}
                         <button className="secondary" disabled={!!busy} onClick={() => run('check', true)}>
                           已登录，复测并归档
                         </button>

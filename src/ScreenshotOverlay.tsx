@@ -1,3 +1,4 @@
+import {maskContacts} from './ocrPrivacy';
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -27,7 +28,8 @@ const boxStyle = (rect: Rect) => ({
 });
 const errorText = (reason: unknown) => (typeof reason === 'string' ? reason : '截图操作失败，请重试。');
 
-function RecognizedText({ value, close }: { value: string; close: () => void }) {
+function RecognizedText({ value:original, close }: { value: string; close: () => void }) {
+  const [value,setValue]=useState(original);
   const dialog = useRef<HTMLDialogElement>(null);
   const [notice, setNotice] = useState('');
   useEffect(() => {
@@ -36,6 +38,7 @@ function RecognizedText({ value, close }: { value: string; close: () => void }) 
   return (
     <dialog ref={dialog} className="screenshot-ocr" onCancel={close} aria-labelledby="recognized-heading">
       <h2 id="recognized-heading">文字识别</h2>
+      {maskContacts(original)!==original&&<button className="secondary" onClick={()=>setValue(value===original?maskContacts(original):original)}>{value===original?'隐藏文字中的手机号和邮箱':'还原文字'}</button>}
       <textarea aria-label="识别结果" readOnly value={value} />
       <div className="actions">
         <button className="secondary" onClick={()=>void invoke('note_from_ocr',{text:value}).then(()=>invoke('close_desktop_screenshot')).catch(e=>setNotice(errorText(e)))}>转为随手记</button>

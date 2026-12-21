@@ -1,6 +1,8 @@
-import { useState, useEffect, useRef, type ReactNode } from 'react';
+import { aliases, calculate, recordUse, usage } from './quickActions';
+import { useMemo, useState, useEffect, useRef, type ReactNode } from 'react';
 import {
   Activity,
+  Calculator,
   Eye,
   EyeOff,
   CalendarDays,
@@ -413,10 +415,51 @@ export function Palette({
       return [];
     }
   });
-  const needle = q.trim().toLowerCase();
+  const quickPin = q.trim().match(/^bj\s+(.+)$/i)?.[1];
+  const noteSearch = /^sj\s+/i.test(q.trimStart());
+  const needle = (noteSearch ? q.trimStart().slice(2) : q).trim().toLowerCase();
+  const [scores] = useState(usage);
+  const [feedback, inform] = useState('');
+  const [executing, execute] = useState(false);
+  const [ip, setIp] = useState('');
+  const [roman, romanize] = useState<typeof import('pinyin-pro').pinyin>();
+  useEffect(() => {
+    if (!roman && /^[a-z]+$/.test(needle))
+      void import('pinyin-pro').then((m) => romanize(() => m.pinyin)).catch(() => {});
+  }, [needle, roman]);
+  const initials = useMemo(() => {
+    if (!roman) return new Map<string, string>();
+    const labels = [
+      ...sections.map((s) => s.text),
+      ...(!status.unlocked || ui.hideItems ? [] : [...notes.map((n) => n.title), ...board.notes.map((n) => n.text)]),
+    ];
+    return new Map(
+      labels.map((label) => [
+        label,
+        roman(label.slice(0, 100), { pattern: 'first', toneType: 'none', separator: '' }).toLowerCase(),
+      ]),
+    );
+  }, [roman, notes, board.notes, status.unlocked, ui.hideItems]);
+  useEffect(() => {
+    let live = true;
+    inform('');
+    setIp('');
+    if (needle === 'ip')
+      void invoke<string>('quick_utility', { kind: 'ip', text: '' })
+        .then((value) => {
+          if (live) setIp(value);
+        })
+        .catch(() => {
+          if (live) inform('未找到当前 IPv4 地址');
+        });
+    return () => {
+      live = false;
+    };
+  }, [needle]);
+  const answer = calculate(needle);
   useEffect(() => {
     show([]);
-    if (!status.unlocked || !needle || ui.hideItems) return;
+    if (!status.unlocked || !needle || ui.hideItems || quickPin || answer || needle === 'ip') return;
     let live = true;
     const timer = setTimeout(() => {
       void invoke<typeof results>('list_quick_notes', { search: needle })
@@ -453,10 +496,11 @@ export function Palette({
     ['编辑剪贴板图片', 'capture-clipboard', Clipboard, ''],
     ['剪贴板图片钉图', 'float-clipboard', Pin, ''],
     ['显示或隐藏所有贴图', 'float-toggle', Eye, ''],
+    ...(mac ? [['切换 VPN', 'vpn-switch', HeartPulse, 'VPN'] as [string, string, LucideIcon, string]] : []),
     ...sections.map(
       (s, i) => [s.text, s.tab, s.icon, (mac ? '⌘ ' : 'Ctrl ') + (i + 1)] as [string, string, LucideIcon, string],
     ),
-    ...(ui.hideItems ? [] : notes).map(
+    ...(ui.hideItems || !status.unlocked ? [] : notes).map(
       (n) => [n.title || '未命名随手记', 'note:' + n.id, FileText, '随手记'] as [string, string, LucideIcon, string],
     ),
     ...(status.unlocked && !ui.hideItems ? results : [])
@@ -470,18 +514,29 @@ export function Palette({
             string,
           ],
       ),
-    ...(ui.hideItems ? [] : board.notes).map(
+    ...(ui.hideItems || !status.unlocked ? [] : board.notes).map(
       (n) => [n.text, 'copy:' + n.id, Copy, '复制便签'] as [string, string, LucideIcon, string],
     ),
   ];
+  const rank = (id: string) =>
+    (needle && aliases[id]?.includes(needle) ? 100 : 0) + (fixed.includes(id) ? 30 : 0) + (scores[id] || 0);
   const filtered = commands
-    .filter(
-      ([label, a]) =>
-        (kind === '全部' || kind === (a.startsWith('copy:') ? '便签' : a.startsWith('note:') ? '随手记' : '命令')) &&
-        label.toLowerCase().includes(needle),
-    )
-    .sort((a, b) => Number(fixed.includes(b[1])) - Number(fixed.includes(a[1])))
+    .filter(([label, id]) => {
+      const group = id.startsWith('copy:') ? '便签' : id.startsWith('note:') ? '随手记' : '命令';
+      if (noteSearch ? group !== '随手记' : kind !== '全部' && group !== kind) return false;
+      return (
+        label.toLowerCase().includes(needle) ||
+        aliases[id]?.includes(needle) ||
+        (needle.length > 1 && initials.get(label)?.includes(needle))
+      );
+    })
+    .sort((a, b) => rank(b[1]) - rank(a[1]))
     .slice(0, 50);
+  if (!noteSearch && (kind === '全部' || kind === '命令')) {
+    if (quickPin) filtered.unshift(['置顶便签 · ' + quickPin, 'quick:pin', Pin, '回车创建']);
+    if (answer) filtered.unshift([answer, 'quick:answer', Calculator, '复制结果']);
+    if (ip && needle === 'ip') filtered.unshift([ip, 'quick:ip', Wifi, '复制本机 IPv4']);
+  }
   function match(label: string) {
     const i = label.toLowerCase().indexOf(needle);
     if (i < 0 || !needle) return label.slice(0, 95);
@@ -501,6 +556,18 @@ export function Palette({
     setCursor((previous) => Math.min(previous, Math.max(0, filtered.length - 1)));
   }, [filtered.length]);
   function choose(a: string) {
+    if (executing) return;
+    if (a.startsWith('quick:')) {
+      const text = a === 'quick:pin' ? quickPin : a === 'quick:ip' ? ip : answer;
+      if (!text) return;
+      execute(true);
+      void invoke('quick_utility', { kind: a === 'quick:pin' ? 'pin' : 'copy', text })
+        .then(close)
+        .catch((e) => inform(typeof e === 'string' ? e : '操作失败，请重试'))
+        .finally(() => execute(false));
+      return;
+    }
+    recordUse(a);
     if (!standalone) close();
     action(a);
   }
@@ -511,7 +578,7 @@ export function Palette({
         <input
           autoFocus
           value={q}
-          placeholder="搜索功能、便签、随手记…"
+          placeholder="搜索功能、便签、随手记，或输入算式…"
           onChange={(e) => {
             setQ(e.target.value);
             setCursor(0);
@@ -586,14 +653,17 @@ export function Palette({
             )}
           </div>
         ))}
-        {!filtered.length && (
+        {feedback && <p role="alert">{feedback}</p>}
+        {!filtered.length && !feedback && (
           <p className="muted">没有匹配项。{ui.hideItems ? '当前已隐藏便签和随手记。' : '试试其他关键词。'}</p>
         )}
       </div>
       <footer className="v-row">
         <img src={logo} width="20" alt="" />
         <span role="status">{filtered.length === 50 ? '前 50 项' : filtered.length + ' 项'}</span>
-        <kbd className="v-end">↑ ↓</kbd>选择<kbd>↵</kbd>打开
+        {!q && <small>jt 截图 · dt 钉图 · bj 内容 · sj 搜索</small>}
+        <kbd className="v-end">↑ ↓</kbd>选择<kbd>↵</kbd>
+        {filtered[cursor]?.[1]?.startsWith('quick:') ? '执行' : '打开'}
       </footer>
     </Modal>
   );

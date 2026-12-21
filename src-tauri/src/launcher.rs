@@ -81,8 +81,8 @@ pub async fn launcher_action(window: WebviewWindow, action: String) -> Result<()
             screenshot_capture::launch_mode(app, "pin-clipboard");
             return Ok(());
         }
-        "newnote" | "newpin" | "home" | "notes" | "pins" | "vault" | "screenshots" | "network"
-        | "settings" => {}
+        "vpn-switch" | "newnote" | "newpin" | "home" | "notes" | "pins" | "vault"
+        | "screenshots" | "network" | "settings" => {}
         _ => {
             let (kind, raw) = action.split_once(':').ok_or("未知操作")?;
             let id = uuid::Uuid::parse_str(raw).map_err(|_| "无效记录")?;
@@ -126,4 +126,32 @@ pub fn note_from_ocr(window: WebviewWindow, app: AppHandle, text: String) -> Res
         .map_err(|e| e.to_string())?;
     show_main(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub fn quick_utility(window: WebviewWindow, kind: String, text: String) -> Result<String> {
+    if window.label() != "main" && window.label() != "launcher" {
+        return Err("不可用".into());
+    }
+    match kind.as_str() {
+        "pin" => crate::pin(window.app_handle(), text)?,
+        "copy"
+            if text.len() <= 64
+                && (text.parse::<std::net::Ipv4Addr>().is_ok()
+                    || text.parse::<f64>().is_ok_and(f64::is_finite)) =>
+        {
+            crate::pins::copy(text)?
+        }
+        "ip" => {
+            // UDP connect selects a source interface without sending any packet.
+            let address = || -> std::io::Result<_> {
+                let socket = std::net::UdpSocket::bind("0.0.0.0:0")?;
+                socket.connect("192.0.2.1:9")?;
+                Ok(socket.local_addr()?.ip().to_string())
+            };
+            return address().map_err(|_| "无法读取本机 IPv4 地址".into());
+        }
+        _ => return Err("无效快捷操作".into()),
+    }
+    Ok(String::new())
 }

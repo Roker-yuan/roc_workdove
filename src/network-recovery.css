@@ -80,3 +80,14 @@
 .net-timeline>div{border-left:2px solid var(--selected-line);margin:8px 0;padding-left:12px}
 .net-timeline strong{color:var(--ink)}
 .network-log footer{flex-wrap:wrap}
+.net-insights { padding: 14px 17px; border-radius: 13px; background:var(--card-surface); margin-block:10px; }
+.net-signals {display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.net-signals div {display:grid; gap:4px; border-left:2px solid var(--selected-line);padding-left:12px}
+.net-signals small,.client-snapshot p,.net-insights p {color:var(--muted);font-size:12px}
+.net-insights p {margin-top:10px;line-height:1.65}
+.client-snapshot {margin-top:10px;border-top:1px solid var(--line);padding-top:10px}
+.client-snapshot summary {cursor:pointer;color:var(--blue);font-size:13px}
+.client-snapshot .v-row {margin-top:10px;flex-wrap:wrap}
+.client-snapshot select{width:auto}
+.snapshot-diff {display:grid;grid-template-columns:88px 1fr 18px 1fr;gap:9px;padding:9px 0;font-size:12px;overflow-wrap:anywhere;border-bottom:1px solid var(--line)}
+.switch-review p {white-space:pre-line}

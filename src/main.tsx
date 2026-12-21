@@ -114,6 +114,7 @@ function App() {
   const [request, setRequest] = useState('');
   const [summary, setSummary] = useState<NetworkSummary>();
   const [light, setLight] = useState(() => matchMedia('(prefers-color-scheme: light)').matches);
+  const [switchRequest, openSwitch] = useState(0);
   const [prefTab, setPrefTab] = useState('general');
   useEffect(() => {
     const mq = matchMedia('(prefers-color-scheme: light)');
@@ -159,6 +160,7 @@ function App() {
     }
   }
   function action(a: string) {
+    if(a==='vpn-switch' && mac){go('network');openSwitch(n=>n+1);return;}
     if (a === 'palette') {
       setPalette(true);
       return;
@@ -446,7 +448,7 @@ function App() {
           <span className="v-avatar">{ui.name.trim().slice(0, 2) || 'RD'}</span>
           <span className="rail-label">
             {displayName}
-            <small>v{status.appVersion || '0.7.1'}</small>
+            <small>v{status.appVersion || '0.8.0'}</small>
           </span>
           <Command className="rail-label v-end" size={14} />
         </button>
@@ -608,7 +610,7 @@ function App() {
               purpose="notes"
             />
           )}
-          {mac && <NetworkRecovery onSummary={setSummary} limit={ui.history} active={tab === 'network'} />}
+          {mac && <NetworkRecovery switchRequest={switchRequest} onSummary={setSummary} limit={ui.history} active={tab === 'network'} />}
           {tab === 'settings' && (
             <SettingsPage
               openPermission={setConsent}

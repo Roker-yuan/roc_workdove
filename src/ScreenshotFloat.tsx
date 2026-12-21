@@ -1,3 +1,4 @@
+import {maskContacts} from './ocrPrivacy';
 import './float.css';
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -439,6 +440,7 @@ export function ScreenshotFloat() {
             </>
           ) : (
             <>
+              {maskContacts(text)!==text&&<button onClick={()=>read(maskContacts(text))}>隐藏文字中的手机号和邮箱</button>}
               <textarea readOnly value={text} onFocus={(e) => e.target.select()} />
               <button onClick={()=>void invoke('note_from_ocr',{text}).then(()=>read('')).catch(e=>setNotice(String(e)))}>转为随手记</button>
               <button

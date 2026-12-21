@@ -707,7 +707,9 @@ fn main() {
             state,
             launcher::note_from_ocr,
             screenshots::history::transform_shot,
+            screenshots::history::output_composition,
             launcher::launcher_data,
+            launcher::quick_utility,
             launcher::launcher_action,
             #[cfg(target_os = "macos")]
             permissions::permission_control,

@@ -1,48 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  ZoomIn,
   GripVertical,
   Redo2,
-  SquareDashed,
-  ArrowUpRight,
-  Circle,
   Copy,
-  Crop,
   Download,
-  Focus,
-  Grid2X2,
-  Highlighter,
-  ListOrdered,
   MousePointer2,
   Pencil,
   Pin,
   ScanText,
   ScrollText,
-  Slash,
   Square,
   Trash2,
-  Type,
   Undo2,
   X,
 } from 'lucide-react';
 import type { ScreenshotPreview } from './ScreenshotWorkspace';
 
-const tools = [
-  { id: 'arrow', label: '箭头', icon: ArrowUpRight },
-  { id: 'rectangle', label: '矩形', icon: Square },
-  { id: 'ellipse', label: '椭圆', icon: Circle },
-  { id: 'line', label: '直线', icon: Slash },
-  { id: 'draw', label: '画笔', icon: Pencil },
-  { id: 'marker', label: '马克笔', icon: Highlighter },
-  { id: 'text', label: '文字', icon: Type },
-  { id: 'mask', label: '实色遮挡', icon: SquareDashed },
-  { id: 'pixelate', label: '马赛克', icon: Grid2X2 },
-  { id: 'step', label: '步骤编号', icon: ListOrdered },
-  { id: 'highlight', label: '高亮', icon: Focus },
-  { id: 'magnify', label: '局部放大', icon: ZoomIn },
-  { id: 'crop', label: '裁剪', icon: Crop },
-] as const;
+import { readOrder, tools } from './ToolOrder';
 type Tool = (typeof tools)[number]['id'];
 const hotkeys: Record<string, Tool | 'select'> = {
   v: 'select',
@@ -283,10 +258,10 @@ function draw(context: CanvasRenderingContext2D, mark: Mark) {
     }
     case 'magnify': {
       if (w <= 2 || h <= 2) break;
-      context.roundRect(x,y,w,h,Math.min(w,h,24)/4);
+      context.roundRect(x, y, w, h, Math.min(w, h, 24) / 4);
       context.save();
       context.clip();
-      context.drawImage(context.canvas,x+w/4,y+h/4,w/2,h/2,x,y,w,h);
+      context.drawImage(context.canvas, x + w / 4, y + h / 4, w / 2, h / 2, x, y, w, h);
       context.restore();
       context.stroke();
       break;
@@ -341,6 +316,7 @@ export function ScreenshotEditor({
   const [toolbarSize, setToolbarSize] = useState({ width: 0, height: 0 });
   const [loaded, setLoaded] = useState<{ image: HTMLImageElement; revision: number }>();
   const original = loaded?.revision === revision ? loaded.image : undefined;
+  const [orderedTools] = useState(readOrder);
   const [tool, setTool] = useState<Tool | 'select'>('rectangle');
   const [color, setColor] = useState('#fa4e53');
   const [strokeWidth, setStrokeWidth] = useState(2);
@@ -855,7 +831,7 @@ export function ScreenshotEditor({
           >
             <MousePointer2 size={17} />
           </button>
-          {tools.map((item) => (
+          {orderedTools.map((item) => (
             <button
               key={item.id}
               type="button"

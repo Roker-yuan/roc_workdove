@@ -38,7 +38,7 @@ export function entry(title: string, target = '未指定', sample = ''): EventLo
     outcome: '未确认',
     steps: [],
     sample,
-    version: '0.7.1',
+    version: '0.8.0',
     system: 'macOS',
   };
 }
@@ -137,6 +137,7 @@ export function NetworkLog({
       dns: 'DNS',
       system: '系统访问',
       domestic: '国内网站',
+      service: '自定义服务',
     })
       .filter(([k]) => first[k] !== last[k])
       .map(([k, label]) => label + ' · ' + first[k] + ' → ' + last[k]);

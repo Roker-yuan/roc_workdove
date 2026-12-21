@@ -1,3 +1,5 @@
+import { maskContacts } from './ocrPrivacy';
+import { ShotStudio, ShotSearch } from './ShotStudio';
 import { FloatManager } from './FloatManager';
 import { listNavigation } from './listNavigation';
 import { useEffect, useRef, useState } from 'react';
@@ -22,6 +24,8 @@ import {
   Image,
   Check,
   MousePointer2,
+  Search,
+  Palette,
   RotateCw,
   ZoomIn,
   ZoomOut,
@@ -29,7 +33,14 @@ import {
 import { Modal, mac } from './Workspace';
 import { displayCaptureShortcut, type CapturePreferences } from './ScreenshotWorkspace';
 import './studio.css';
-type Shot = { favorite?: boolean; id: string; thumbnail: string; width: number; height: number; created: number };
+export type Shot = {
+  favorite?: boolean;
+  id: string;
+  thumbnail: string;
+  width: number;
+  height: number;
+  created: number;
+};
 const modes = [
   ['region', '区域截图', Scan, '单击识别窗口 · 拖动框选 · 方向键微调'],
   ['window', '窗口截图', AppWindow, '选择一个或多个窗口'],
@@ -79,6 +90,8 @@ export function CaptureGallery({
       lock(false);
     }
   }
+  const [composition, arrange] = useState<Shot[]>();
+  const [searching, searchShots] = useState(false);
   const [manager, manage] = useState(false);
   const [starred, filter] = useState(false);
   const [batch, mark] = useState<string[] | null>(null);
@@ -368,6 +381,10 @@ export function CaptureGallery({
               >
                 <Star size={16} fill={shot.favorite ? '#eaae32' : 'none'} />
               </button>
+              <button className="icon" disabled={busy} title="截图美化" onClick={() => arrange([shot])}>
+                <Palette size={16} />
+                美化
+              </button>
               <button className="icon" disabled={busy} title="钉在桌面" onClick={() => run('pin')}>
                 <Pin size={16} />
               </button>
@@ -398,7 +415,16 @@ export function CaptureGallery({
           <header className="v-row">
             <b>最近截图</b>
             <small>{list.length} / 12</small>
-            <button className="icon v-end" disabled={busy || !list.length} onClick={() => ask(true)}>
+            <button
+              className="icon v-end"
+              title="搜索截图文字"
+              aria-label="搜索截图文字"
+              disabled={busy || !list.length}
+              onClick={() => searchShots(true)}
+            >
+              <Search size={15} />
+            </button>
+            <button className="icon" disabled={busy || !list.length} onClick={() => ask(true)}>
               清空
             </button>
           </header>
@@ -406,6 +432,13 @@ export function CaptureGallery({
             <div className="history-filters v-row">
               {batch ? (
                 <>
+                  <button
+                    className="icon"
+                    disabled={busy || batch.length < 2}
+                    onClick={() => arrange(batch.flatMap((id) => list.filter((s) => s.id === id)))}
+                  >
+                    拼图
+                  </button>
                   <button className="icon" onClick={() => mark(null)}>
                     取消
                   </button>
@@ -481,6 +514,20 @@ export function CaptureGallery({
           </footer>
         </aside>
       </div>
+      {composition && <ShotStudio items={composition} notify={notify} close={() => arrange(undefined)} />}
+      {searching && (
+        <ShotSearch
+          items={list}
+          cache={cache.current}
+          close={() => searchShots(false)}
+          select={(id) => {
+            filter(false);
+            mark(null);
+            select(id);
+            searchShots(false);
+          }}
+        />
+      )}
       {manager && <FloatManager close={() => manage(false)} />}
       {undo && (
         <div className="history-undo v-row" role="status">
@@ -575,6 +622,15 @@ export function CaptureGallery({
       {text && (
         <Modal title="文字识别" close={() => ocr('')}>
           <div className="v-compose">
+            {maskContacts(text) !== text && (
+              <button
+                className="secondary compact"
+                title="替换识别文本中的手机号和邮箱，原图不变。请核对结果。"
+                onClick={() => ocr(maskContacts(text))}
+              >
+                隐藏文字中的手机号和邮箱
+              </button>
+            )}
             <textarea value={text} onChange={(e) => ocr(e.target.value || ' ')} />
             <button
               className="secondary"

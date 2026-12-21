@@ -1,0 +1,174 @@
+.desktop5 .shot-studio {
+  width: min(950px, 94vw);
+  overflow: auto;
+}
+.layout-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 240px;
+  gap: 20px;
+}
+.layout-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  place-items: center;
+  min-height: 320px;
+  padding: 14px;
+  border-radius: 12px;
+  background:
+    radial-gradient(var(--line) 1px, transparent 1px) 0 0/14px 14px,
+    var(--field-surface);
+}
+.layout-stage canvas {
+  max-width: 100%;
+  max-height: min(54vh, 530px);
+  box-shadow: 0 4px 22px #17294312;
+}
+.layout-studio fieldset {
+  min-width: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 13px;
+}
+.layout-studio label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-weight: 500;
+}
+.layout-studio label input[type='range'] {
+  min-width: 0;
+  flex: 1;
+  accent-color: var(--blue);
+  padding: 0;
+}
+.layout-studio label small {
+  min-width: 40px;
+  text-align: right;
+  color: var(--muted);
+}
+.layout-studio select {
+  width: 110px;
+  margin-left: auto;
+}
+.layout-studio label input[type='checkbox'] {
+  width: auto;
+  accent-color: var(--blue);
+}
+.layout-studio .capture-segmented button {
+  flex: 1;
+  padding: 6px;
+}
+.layout-order {
+  max-height: 106px;
+  overflow: auto;
+}
+.layout-order .v-row {
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.layout-order img {
+  width: 42px;
+  height: 28px;
+  object-fit: contain;
+  border-radius: 4px;
+  background: var(--quiet-surface);
+}
+.layout-colors {
+  display: flex;
+  gap: 9px;
+}
+.layout-colors button {
+  width: 30px;
+  height: 30px;
+  flex: 1;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: repeating-conic-gradient(var(--line) 0 25%, transparent 0 50%) 0 0/10px 10px;
+}
+.layout-colors button[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--white),
+    0 0 0 3px var(--blue);
+}
+.desktop5 .shot-studio footer {
+  margin-top: 20px;
+  gap: 12px;
+}
+.shot-studio [role='alert'],
+.shot-search [role='alert'] {
+  color: var(--error-ink);
+  margin-top: 10px;
+}
+.shot-search input {
+  width: 100%;
+  margin-bottom: 12px;
+}
+.shot-search .v-row {
+  min-height: 32px;
+}
+.search-hits {
+  max-height: 48vh;
+  overflow: auto;
+  margin-top: 12px;
+}
+.search-hits .icon {
+  width: 100%;
+  display: flex;
+  gap: 14px;
+  text-align: left;
+  padding: 10px;
+  justify-content: flex-start;
+  line-height: 1.55;
+}
+.search-hits span {
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.search-hits img {
+  width: 78px;
+  height: 50px;
+  object-fit: contain;
+  flex: none;
+}
+.search-hits small {
+  display: block;
+  color: var(--muted);
+}
+.search-hits p {
+  padding: 20px 0;
+  text-align: center;
+}
+.studio-work footer {
+  flex-wrap: wrap;
+}
+.desktop5 .history-filters button {
+  flex-shrink: 0;
+}
+@media (max-width: 850px) {
+  .layout-studio {
+    grid-template-columns: 1fr;
+  }
+  .layout-stage {
+    min-height: 150px;
+  }
+  .layout-stage canvas {
+    max-height: 30vh;
+  }
+}
+.tool-order {
+  padding: 5px 0;
+  border-bottom: 1px solid var(--line);
+  gap: 10px;
+}
+.tool-order small {
+  width: 22px;
+}
+.tool-order svg {
+  color: var(--muted);
+}

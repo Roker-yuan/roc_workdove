@@ -1,7 +1,7 @@
 {
   "name": "roc-dove",
   "productName": "ROC Dove",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "桌面置顶便笺与本地账号保险库",
   "private": true,
   "author": "ROC Dove",
@@ -10,7 +10,7 @@
     "start": "tauri dev",
     "build": "tsc && vite build",
     "prepare:host": "node Scripts/build-native.cjs",
-    "test": "npm run build && npm run prepare:host && cargo test --manifest-path src-tauri/Cargo.toml",
+    "test": "npm run build && node --experimental-strip-types --test Scripts/desktop.test.mjs && npm run prepare:host && cargo test --manifest-path src-tauri/Cargo.toml",
     "dist:mac": "tauri build --bundles dmg",
     "dist:win": "tauri build --bundles nsis",
     "tauri": "tauri"
@@ -29,6 +29,7 @@
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
     "lucide-react": "1.88.0",
+    "pinyin-pro": "3.29.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",

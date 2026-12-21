@@ -231,3 +231,50 @@ fn rotated_output_keeps_original_dimensions() {
     assert_eq!(image.dimensions(), (100, 40));
     assert!(transformed(&image, 0, 0).is_err());
 }
+
+#[tauri::command]
+pub async fn output_composition(
+    window: WebviewWindow,
+    app: AppHandle,
+    request: Request<'_>,
+) -> Result<bool> {
+    from(&window, "main")?;
+    let action = request
+        .headers()
+        .get("x-output")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("未收到 PNG 图片。".into());
+    };
+    if data.len() > 70_000_000 {
+        return Err("图片过大，请降低输出比例。".into());
+    }
+    let png = data.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let picture = decode_edited_png(&png)?;
+        match action.as_str() {
+            "copy" => copy_image(picture)?,
+            "pin" => pin_image(app, Arc::new(picture.into_rgba8()), false)?,
+            "save" => {
+                let Some(file) = app
+                    .dialog()
+                    .file()
+                    .set_parent(&window)
+                    .add_filter("PNG", &["png"])
+                    .set_file_name(format!("ROC-Dove-{}.png", crate::vault::now()))
+                    .blocking_save_file()
+                else {
+                    return Ok(false);
+                };
+                let path = file.into_path().map_err(|_| "无法访问保存位置。")?;
+                crate::vault::write_atomic(&path, &png, false)?;
+            }
+            _ => return Err("不支持的输出方式。".into()),
+        }
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "图片处理失败。".to_string())?
+}

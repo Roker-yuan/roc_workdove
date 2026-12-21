@@ -1,3 +1,4 @@
+import {ToolOrder} from './ToolOrder';
 import { useEffect, useState, type KeyboardEvent } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
@@ -253,6 +254,7 @@ export function ScreenshotWorkspace({
         <>
           <section className="capture-preferences-card">
             <h2>截图与贴图</h2>
+            <ToolOrder/>
             <details className="float-menu-prefs">
               <summary>自定义贴图右键菜单</summary>
               {[
